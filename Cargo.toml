@@ -64,7 +64,7 @@ markdown = "1.0"
 # Diagrams are drawn natively: Mermaid to SVG, then SVG to a bitmap with resvg.
 mermaid-rs-renderer = { version = "0.3", default-features = false }
 resvg = "0.46"
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 nucleo-matcher = "0.3"
 open = "5"
 # Release signatures (Ed25519) and checksums (SHA-256). Already part of the
