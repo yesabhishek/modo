@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1 (2026-12-22)
+
+- **Security update.** The library that reads web addresses is updated for RUSTSEC-2026-0592, where a specially nested `blob:` address could crash the app.
+- **Dependency updates.** Routine updates to the libraries behind the terminal, file watching, project search, and opening links, including fixes for memory-safety notices in two of them. Nothing changes in how Modo looks or works.
+
 ## 0.6.0 (2026-11-15)
 
 - **Opening a folder never runs its code.** Git filters, signature checks, file system monitors, and lazy fetches named in a project's own `.git/config` are switched off when Modo reads status and diffs. Filters from your global config, such as Git LFS, keep working.
