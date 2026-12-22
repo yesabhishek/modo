@@ -22,4 +22,7 @@ updates:
       # resvg, usvg, fontdb, and tiny-skia. Moves with gpui-kit.
       - dependency-name: resvg
       - dependency-name: image
+      # GPUI uses notify 8; 9 would ship a second file watcher. Moves with gpui-kit.
+      - dependency-name: notify
+        update-types: [version-update:semver-major]
     open-pull-requests-limit: 5
