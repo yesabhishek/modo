@@ -21,7 +21,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-15 }
+          # Builds the universal app for both chips; see ci.yml for why Intel.
+          - { name: macOS, os: macos-15-intel }
           - { name: Windows, os: windows-2025 }
           # The oldest supported Ubuntu, so the .deb runs on older distributions too.
           - { name: Linux, os: ubuntu-22.04 }
