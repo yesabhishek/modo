@@ -123,7 +123,11 @@ impl RenderOnce for NavRow {
             .when(self.selected, |row| row.bg(theme.list_active).font_medium())
             .when(!self.selected, |row| row.hover(move |s| s.bg(hover)))
             .when_some(self.icon, |row, icon| {
-                row.child(icon.size(r(15.)).text_color(theme.muted_foreground))
+                row.child(icon.size(r(15.)).text_color(if self.selected {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                }))
             })
             .child(div().flex_1().truncate().child(self.label))
             .when_some(self.trailing, |row, trailing| row.child(trailing))

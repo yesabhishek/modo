@@ -17,9 +17,8 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use super::{r, shortcut};
+use super::r;
 use crate::{
-    brand,
     settings::{AutoSaveDelay, ReviewBase, ReviewLayout, Settings, ThemeChoice},
     shells,
     updater::{self, Phase, UpdateState},
@@ -33,6 +32,7 @@ pub enum SettingsEvent {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Category {
     General,
+    Appearance,
     Editor,
     Terminal,
     Shortcuts,
@@ -40,8 +40,9 @@ enum Category {
 }
 
 impl Category {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::General,
+        Self::Appearance,
         Self::Editor,
         Self::Terminal,
         Self::Shortcuts,
@@ -50,6 +51,7 @@ impl Category {
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Appearance => "Appearance",
             Self::Editor => "Editor",
             Self::Terminal => "Terminal",
             Self::Shortcuts => "Shortcuts",
@@ -59,7 +61,8 @@ impl Category {
     fn icon(self) -> Lucide {
         match self {
             Self::General => Lucide::SlidersHorizontal,
-            Self::Editor => Lucide::Code,
+            Self::Appearance => Lucide::Palette,
+            Self::Editor => Lucide::SquarePen,
             Self::Terminal => Lucide::Terminal,
             Self::Shortcuts => Lucide::Keyboard,
             Self::About => Lucide::Info,
@@ -156,15 +159,13 @@ impl SettingsView {
         self.focus.focus(window, cx);
     }
 
+    /// Open a page by its name, in lowercase.
     #[cfg(feature = "capture")]
-    pub fn show_terminal(&mut self, cx: &mut Context<Self>) {
-        self.category = Category::Terminal;
-        cx.notify();
-    }
-
-    #[cfg(feature = "capture")]
-    pub fn show_editor(&mut self, cx: &mut Context<Self>) {
-        self.category = Category::Editor;
+    pub fn show_page(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.category = Category::ALL
+            .into_iter()
+            .find(|category| category.label().eq_ignore_ascii_case(name))
+            .expect("a settings page");
         cx.notify();
     }
 
@@ -172,38 +173,6 @@ impl SettingsView {
         let s = Settings::get(cx).clone();
         match self.category {
             Category::General => vec![
-                group(
-                    "Theme",
-                    vec![
-                        theme_picker(s.theme, cx),
-                        row(
-                            "Interface size",
-                            stepper(
-                                "zoom",
-                                format!("{}%", (s.zoom * 100.).round()),
-                                |s| s.zoom -= 0.1,
-                                |s| s.zoom += 0.1,
-                                cx,
-                            ),
-                        ),
-                        row(
-                            "Tint each project",
-                            Switch::new("project-gradients")
-                                .small()
-                                .checked(self.gradient_enabled)
-                                .on_click(cx.listener(|this, enabled: &bool, _, cx| {
-                                    this.gradient_enabled = *enabled;
-                                    Settings::update(cx, |settings| {
-                                        settings.window_colors = *enabled
-                                    });
-                                    cx.emit(SettingsEvent::ProjectGradient(*enabled));
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
-                        ),
-                    ],
-                    cx,
-                ),
                 group(
                     "Files",
                     vec![
@@ -255,6 +224,36 @@ impl SettingsView {
                     cx,
                 ),
             ],
+            Category::Appearance => vec![group(
+                "Theme",
+                vec![
+                    theme_picker(s.theme, cx),
+                    row(
+                        "Interface size",
+                        stepper(
+                            "zoom",
+                            format!("{}%", (s.zoom * 100.).round()),
+                            |s| s.zoom -= 0.1,
+                            |s| s.zoom += 0.1,
+                            cx,
+                        ),
+                    ),
+                    row(
+                        "Tint each project",
+                        Switch::new("project-gradients")
+                            .small()
+                            .checked(self.gradient_enabled)
+                            .on_click(cx.listener(|this, enabled: &bool, _, cx| {
+                                this.gradient_enabled = *enabled;
+                                Settings::update(cx, |settings| settings.window_colors = *enabled);
+                                cx.emit(SettingsEvent::ProjectGradient(*enabled));
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ),
+                ],
+                cx,
+            )],
             Category::Editor => vec![
                 group(
                     "Text",
@@ -303,18 +302,24 @@ impl SettingsView {
                     cx,
                 ),
             ],
-            Category::Terminal => vec![group(
-                "Shell",
-                vec![
-                    row("Default profile", profile_picker(&s, cx)),
-                    row(
-                        "Custom command",
-                        div()
-                            .w(r(220.))
-                            .child(Input::new(&self.shell_input).small())
-                            .into_any_element(),
-                    ),
-                    row(
+            Category::Terminal => vec![
+                group(
+                    "Shell",
+                    vec![
+                        row("Default profile", profile_picker(&s, cx)),
+                        row(
+                            "Custom command",
+                            div()
+                                .w(r(220.))
+                                .child(Input::new(&self.shell_input).small())
+                                .into_any_element(),
+                        ),
+                    ],
+                    cx,
+                ),
+                group(
+                    "Text",
+                    vec![row(
                         "Font size",
                         stepper(
                             "term-size",
@@ -323,20 +328,48 @@ impl SettingsView {
                             |s| s.terminal_font_size += 0.5,
                             cx,
                         ),
-                    ),
-                ],
-                cx,
-            )],
-            Category::Shortcuts => vec![group(
-                "",
-                SHORTCUTS
-                    .iter()
-                    .map(|(label, mac, other)| shortcut_row(label, shortcut(mac, other), cx))
+                    )],
+                    cx,
+                ),
+                group(
+                    "Keyboard and mouse",
+                    [
+                        super::is_mac().then(|| {
+                            row_hint(
+                                "Option key moves by word",
+                                "Turn off to type symbols such as @ and | with Option.",
+                                switch("option-meta", s.terminal_option_meta, |s, v| {
+                                    s.terminal_option_meta = v
+                                }),
+                                cx,
+                            )
+                        }),
+                        Some(toggle(
+                            "Copy text as it is selected",
+                            s.terminal_copy_on_select,
+                            |s, v| s.terminal_copy_on_select = v,
+                        )),
+                    ]
+                    .into_iter()
+                    .flatten()
                     .collect(),
-                cx,
-            )],
+                    cx,
+                ),
+            ],
+            Category::Shortcuts => SHORTCUTS
+                .iter()
+                .map(|(title, rows)| {
+                    let rows = rows
+                        .iter()
+                        .map(|(label, mac, other)| {
+                            shortcut_row(label, if super::is_mac() { mac } else { other }, cx)
+                        })
+                        .collect();
+                    group(title, rows, cx)
+                })
+                .collect(),
             Category::About => vec![
-                about_header(cx),
+                super::about::identity(cx),
                 group(
                     "Updates",
                     vec![
@@ -348,42 +381,17 @@ impl SettingsView {
                     cx,
                 ),
                 group(
-                    "Links",
-                    vec![
-                        link_row("Source code", "GitHub", brand::REPOSITORY.to_owned()),
-                        link_row(
-                            "Release notes",
-                            "Releases",
-                            format!("{}/releases", brand::REPOSITORY),
-                        ),
-                        link_row(
-                            brand::PUBLISHER,
-                            brand::PUBLISHER_URL
-                                .trim_start_matches("https://")
-                                .trim_start_matches("http://"),
-                            brand::PUBLISHER_URL.to_owned(),
-                        ),
-                        row(
-                            "Startup log",
-                            Button::new("about-startup-log")
-                                .outline()
-                                .small()
-                                .label("Open")
-                                .on_click(|_, _, _| {
-                                    if let Some(dir) = crate::settings::config_dir() {
-                                        let _ = open::that(dir.join("startup.log"));
-                                    }
-                                })
-                                .into_any_element(),
-                        ),
-                    ],
+                    "",
+                    super::about::links()
+                        .into_iter()
+                        .map(|(icon, label, detail, url)| {
+                            super::about::link_row(icon, label, detail, url, cx)
+                        })
+                        .chain([startup_log_row(cx)])
+                        .collect(),
                     cx,
                 ),
-                div()
-                    .text_size(r(11.5))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Built with Rust and GPUI · MIT license")
-                    .into_any_element(),
+                super::about::colophon(cx),
             ],
         }
     }
@@ -440,41 +448,82 @@ impl SettingsView {
     }
 }
 
-const SHORTCUTS: &[(&str, &str, &str)] = &[
-    ("Go to file", "⌘P", "Ctrl+P"),
-    ("Command palette", "⌘K  or  ⌘⇧P", "Ctrl+K  or  Ctrl+Shift+P"),
-    ("Search in files", "⌘⇧F", "Ctrl+Shift+F"),
-    ("Review changes", "⌘⇧G", "Ctrl+Shift+G"),
-    ("Show files", "⌘⇧E", "Ctrl+Shift+E"),
-    ("Find in file", "⌘F", "Ctrl+F"),
-    ("File preview", "⌘⇧V", "Ctrl+Shift+V"),
-    ("Format JSON / CSV", "⌥⇧F", "Alt+Shift+F"),
-    ("Replace in file", "⌥⌘F", "Ctrl+H"),
-    ("Go to line", "⌃G", "Ctrl+G"),
-    ("Toggle terminal", "⌘J  or  ⌃`", "Ctrl+J  or  Ctrl+`"),
-    ("New terminal", "⌃⇧`", "Ctrl+Shift+`"),
-    ("Full-window terminal", "⌘⇧J", "Ctrl+Shift+J"),
-    ("Toggle sidebar", "⌘B", "Ctrl+B"),
-    ("Save", "⌘S", "Ctrl+S"),
-    ("Close tab", "⌘W", "Ctrl+W"),
+/// A group of shortcuts: what each does, then its keys on a Mac and elsewhere.
+type Shortcuts = (
+    &'static str,
+    &'static [(
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+    )],
+);
+
+const SHORTCUTS: &[Shortcuts] = &[
     (
-        "Next / previous tab",
-        "⌃Tab  /  ⌃⇧Tab",
-        "Ctrl+Tab  /  Ctrl+Shift+Tab",
+        "Find your way",
+        &[
+            ("Go to file", &["⌘P"], &["Ctrl+P"]),
+            ("Commands", &["⌘K", "⌘⇧P"], &["Ctrl+K", "Ctrl+Shift+P"]),
+            ("Search in files", &["⌘⇧F"], &["Ctrl+Shift+F"]),
+            ("Review changes", &["⌘⇧G"], &["Ctrl+Shift+G"]),
+            ("Show files", &["⌘⇧E"], &["Ctrl+Shift+E"]),
+            ("Go to line", &["⌃G"], &["Ctrl+G"]),
+            (
+                "Next or previous tab",
+                &["⌃Tab", "⌃⇧Tab"],
+                &["Ctrl+Tab", "Ctrl+Shift+Tab"],
+            ),
+        ],
     ),
-    ("Word wrap", "⌥Z", "Alt+Z"),
-    ("Open folder", "⌘O", "Ctrl+O"),
-    ("New window", "⌘⇧N", "Ctrl+Shift+N"),
-    ("Settings", "⌘,", "Ctrl+,"),
     (
-        "Zoom in / out / reset",
-        "⌘=  ⌘-  ⌘0",
-        "Ctrl+=  Ctrl+-  Ctrl+0",
+        "Files",
+        &[
+            ("Save", &["⌘S"], &["Ctrl+S"]),
+            ("Find", &["⌘F"], &["Ctrl+F"]),
+            ("Replace", &["⌥⌘F"], &["Ctrl+H"]),
+            ("Preview", &["⌘⇧V"], &["Ctrl+Shift+V"]),
+            ("Format JSON or CSV", &["⌥⇧F"], &["Alt+Shift+F"]),
+            ("Word wrap", &["⌥Z"], &["Alt+Z"]),
+            ("Close tab", &["⌘W"], &["Ctrl+W"]),
+        ],
+    ),
+    (
+        "Terminal",
+        &[
+            ("Show or hide", &["⌘J", "⌃`"], &["Ctrl+J", "Ctrl+`"]),
+            ("Fill the window", &["⌘⇧J"], &["Ctrl+Shift+J"]),
+            (
+                "New terminal",
+                &["⌘T", "⌃⇧`"],
+                &["Ctrl+Shift+T", "Ctrl+Shift+`"],
+            ),
+            ("Copy", &["⌘C"], &["Ctrl+Shift+C"]),
+            ("Paste", &["⌘V"], &["Ctrl+Shift+V"]),
+            ("Find in output", &["⌘F"], &["Ctrl+Shift+F"]),
+            ("Clear", &["⌘K"], &["Ctrl+Shift+K"]),
+            ("New line without running", &["⇧↩"], &["Shift+Enter"]),
+            (
+                "Page through output",
+                &["⇧PgUp", "⇧PgDn"],
+                &["Shift+PgUp", "Shift+PgDn"],
+            ),
+            ("Open a link or file", &["⌘ click"], &["Ctrl click"]),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            ("Open folder", &["⌘O"], &["Ctrl+O"]),
+            ("New window", &["⌘⇧N"], &["Ctrl+Shift+N"]),
+            ("Toggle sidebar", &["⌘B"], &["Ctrl+B"]),
+            ("Zoom", &["⌘=", "⌘-", "⌘0"], &["Ctrl+=", "Ctrl+-", "Ctrl+0"]),
+            ("Settings", &["⌘,"], &["Ctrl+,"]),
+        ],
     ),
 ];
 
 /// A titled, bordered block of rows separated by hairlines.
-fn group(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+pub(super) fn group(title: &'static str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let border = theme.border;
     v_flex()
@@ -740,23 +789,60 @@ fn profile_picker(settings: &Settings, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Background, sidebar, text, line, and accent.
+type Palette = (Hsla, Hsla, Hsla, Hsla, Hsla);
+
 /// Small swatches, each a miniature window drawn in its palette.
 fn theme_picker(current: ThemeChoice, cx: &App) -> AnyElement {
     let theme = cx.theme().clone();
-    let swatch = |choice: ThemeChoice| -> (Hsla, Hsla, Hsla, Hsla) {
+    let swatch = |choice: ThemeChoice| -> Palette {
         let hex = |v: u32| -> Hsla { gpui_kit::rgb(v).into() };
         match choice {
-            ThemeChoice::Light | ThemeChoice::System => {
-                (hex(0xFFFFFF), hex(0xF8F8F7), hex(0x37352F), hex(0xE9E9E7))
-            }
-            ThemeChoice::Dark => (hex(0x191919), hex(0x202020), hex(0xD4D4D4), hex(0x2F2F2F)),
-            ThemeChoice::Paper => (hex(0xFBFAF6), hex(0xF3F1EA), hex(0x3A362E), hex(0xE6E1D6)),
-            ThemeChoice::Graphite => (hex(0x1E1F22), hex(0x18191B), hex(0xD6D7DB), hex(0x2E2F33)),
-            ThemeChoice::Midnight => (hex(0x0D0F14), hex(0x090B10), hex(0xD6D7DB), hex(0x232732)),
-            ThemeChoice::Black => (hex(0x000000), hex(0x080808), hex(0xD6D7DB), hex(0x252525)),
+            ThemeChoice::Light | ThemeChoice::System => (
+                hex(0xFFFFFF),
+                hex(0xF8F8F7),
+                hex(0x37352F),
+                hex(0xE9E9E7),
+                hex(0x2383E2),
+            ),
+            ThemeChoice::Dark => (
+                hex(0x191919),
+                hex(0x202020),
+                hex(0xD4D4D4),
+                hex(0x2F2F2F),
+                hex(0x2383E2),
+            ),
+            ThemeChoice::Paper => (
+                hex(0xFBFAF6),
+                hex(0xF3F1EA),
+                hex(0x3A362E),
+                hex(0xE6E1D6),
+                hex(0xB4632C),
+            ),
+            ThemeChoice::Graphite => (
+                hex(0x1E1F22),
+                hex(0x18191B),
+                hex(0xD6D7DB),
+                hex(0x2E2F33),
+                hex(0x6E8EF7),
+            ),
+            ThemeChoice::Midnight => (
+                hex(0x0D0F14),
+                hex(0x090B10),
+                hex(0xD6D7DB),
+                hex(0x232732),
+                hex(0x6E8EF7),
+            ),
+            ThemeChoice::Black => (
+                hex(0x000000),
+                hex(0x080808),
+                hex(0xD6D7DB),
+                hex(0x252525),
+                hex(0x6E8EF7),
+            ),
         }
     };
-    let window = |(bg, sidebar, ink, line): (Hsla, Hsla, Hsla, Hsla)| {
+    let window = |(bg, sidebar, ink, line, accent): Palette| {
         h_flex()
             .size_full()
             .bg(bg)
@@ -774,13 +860,7 @@ fn theme_picker(current: ThemeChoice, cx: &App) -> AnyElement {
                             .bg(ink.opacity(0.75)),
                     )
                     .child(div().h(r(3.)).w(r(30.)).rounded_full().bg(line))
-                    .child(
-                        div()
-                            .h(r(3.))
-                            .w(r(16.))
-                            .rounded_full()
-                            .bg(gpui_kit::rgb(0x2383E2)),
-                    ),
+                    .child(div().h(r(3.)).w(r(16.)).rounded_full().bg(accent)),
             )
     };
     let mini = |choice: ThemeChoice| {
@@ -811,8 +891,7 @@ fn theme_picker(current: ThemeChoice, cx: &App) -> AnyElement {
         .w_full()
         .px(r(12.))
         .py(r(12.))
-        .gap(r(10.))
-        .flex_wrap()
+        .justify_between()
         .children(ThemeChoice::ALL.into_iter().map(|choice| {
             let selected = choice == current;
             v_flex()
@@ -854,62 +933,60 @@ fn theme_picker(current: ThemeChoice, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn shortcut_row(label: &'static str, keys: &'static str, cx: &App) -> AnyElement {
-    h_flex()
-        .w_full()
-        .h(r(32.))
-        .px(r(12.))
-        .gap(r(16.))
-        .child(div().flex_1().truncate().text_size(r(13.)).child(label))
-        .child(
-            div()
-                .flex_none()
-                .text_size(r(12.))
-                .text_color(cx.theme().muted_foreground)
-                .child(keys),
-        )
-        .into_any_element()
-}
-
-fn about_header(cx: &App) -> AnyElement {
+fn shortcut_row(label: &'static str, keys: &'static [&'static str], cx: &App) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .w_full()
-        .flex_none()
-        .gap(r(12.))
-        .child(super::welcome::logo(r(40.), cx))
+        .h(r(34.))
+        .px(r(12.))
+        .gap(r(6.))
+        .child(div().flex_1().truncate().text_size(r(13.)).child(label))
+        .children(keys.iter().map(|keys| {
+            div()
+                .flex_none()
+                .h(r(20.))
+                .min_w(r(20.))
+                .px(r(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(r(5.))
+                .bg(theme.list_hover)
+                .text_size(r(11.5))
+                .text_color(theme.sidebar_foreground)
+                .child(*keys)
+        }))
+        .into_any_element()
+}
+
+/// Opens the log a bug report needs.
+fn startup_log_row(cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let hover = theme.list_hover;
+    h_flex()
+        .id("about-startup-log")
+        .w_full()
+        .h(r(36.))
+        .px(r(12.))
+        .gap(r(10.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(r(2.))
-                .child(
-                    h_flex()
-                        .gap(r(8.))
-                        .child(
-                            div()
-                                .text_size(r(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(brand::NAME),
-                        )
-                        .child(
-                            div()
-                                .px(r(6.))
-                                .py(r(1.))
-                                .rounded(r(4.))
-                                .bg(theme.list_hover)
-                                .text_size(r(11.5))
-                                .text_color(theme.muted_foreground)
-                                .child(brand::VERSION),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(r(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(brand::TAGLINE),
-                ),
+            Icon::new(Lucide::FileText)
+                .size(r(15.))
+                .text_color(theme.muted_foreground),
         )
+        .child(div().flex_1().text_size(r(13.)).child("Startup log"))
+        .child(
+            Icon::new(Lucide::ArrowUpRight)
+                .size(r(14.))
+                .text_color(theme.muted_foreground),
+        )
+        .on_click(|_, _, _| {
+            if let Some(dir) = crate::settings::config_dir() {
+                let _ = open::that(dir.join("startup.log"));
+            }
+        })
         .into_any_element()
 }
 
@@ -949,20 +1026,22 @@ fn update_row(cx: &App) -> AnyElement {
             Phase::Ready { .. } => updater::restart(cx),
             _ => updater::check(cx),
         });
-    row_hint("Version", state.status(), button.into_any_element(), cx)
-}
-
-fn link_row(label: &'static str, detail: &'static str, url: String) -> AnyElement {
-    row(
-        label,
-        Button::new(SharedString::from(format!("link-{label}")))
-            .ghost()
-            .small()
-            .label(detail)
-            .icon(Icon::new(Lucide::ExternalLink).size(r(13.)))
-            .on_click(move |_, _, cx| cx.open_url(&url))
-            .into_any_element(),
-    )
+    // A failure can be a long sentence, so this one wraps.
+    h_flex()
+        .w_full()
+        .min_h(r(40.))
+        .px(r(12.))
+        .py(r(6.))
+        .gap(r(16.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(r(13.))
+                .child(state.status()),
+        )
+        .child(div().flex_none().child(button))
+        .into_any_element()
 }
 
 impl Focusable for SettingsView {
@@ -1021,7 +1100,7 @@ impl Render for SettingsView {
                             .id("settings")
                             .occlude()
                             .w(r(760.))
-                            .h(r(540.))
+                            .h(r(560.))
                             .max_w(gpui_kit::relative(0.94))
                             .max_h(gpui_kit::relative(0.9))
                             .rounded(r(12.))
@@ -1037,6 +1116,8 @@ impl Render for SettingsView {
                                     .w(r(176.))
                                     .h_full()
                                     .flex_none()
+                                    // The dialog's own radius, less its border.
+                                    .rounded_l(r(11.))
                                     .bg(theme.sidebar)
                                     .border_r_1()
                                     .border_color(theme.border.opacity(0.7))

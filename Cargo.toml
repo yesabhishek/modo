@@ -1,6 +1,6 @@
 [package]
 name = "modo"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 description = "A calm, fast, native workspace for reading, reviewing, and editing code an agent wrote."
 repository = "https://github.com/yesabhishek/modo"
@@ -20,7 +20,7 @@ default = []
 capture = ["gpui-kit/test-support"]
 
 [dependencies]
-gpui-kit = { version = "=0.8.1", features = [
+gpui-kit = { version = "=1.1.0", features = [
     "tree-sitter-bash",
     "tree-sitter-c",
     "tree-sitter-cpp",
@@ -63,8 +63,8 @@ image = { version = "0.25", default-features = false }
 markdown = "1.0"
 # Diagrams are drawn natively: Mermaid to SVG, then SVG to a bitmap with resvg.
 mermaid-rs-renderer = { version = "0.3", default-features = false }
-resvg = "0.46"
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+resvg = "0.49"
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 nucleo-matcher = "0.3"
 open = "5"
 # Release signatures (Ed25519) and checksums (SHA-256). Already part of the

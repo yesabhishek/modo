@@ -22,12 +22,12 @@ Agents like Claude Code, Codex, and Cursor write most of the code now. What you 
 - **Follow along live.** Files, the tree, and the review refresh on their own while an agent edits.
 - **Inspect structured data.** JSON opens as an expandable tree and CSV/TSV as a table. Search keys, values, or cells with `⌘F` / `Ctrl+F`; use **Source** to edit and **Format** (Alt+Shift+F) to tidy the document. Formatting is undoable and preserves JSON number precision and duplicate keys, and CSV cell contents. Native rows are virtualized; parsing and search run in the background. Structured views support up to 10 MiB and 250,000 values, with source editing available when a preview exceeds the value limit.
 - **Find anything.** Fuzzy file search, project-wide search on ripgrep's engine, and a command palette.
-- **Run commands.** A real terminal with tabs, nested horizontal and vertical splits, a full-window mode, true color, and the shell you choose: zsh, bash, fish, PowerShell, Command Prompt, Git Bash, WSL, or your own command.
+- **Run commands.** A real terminal with tabs, nested splits, a full-window mode, true color, and the shell you choose: zsh, bash, fish, PowerShell, Command Prompt, Git Bash, WSL, or your own command. Select and copy across the whole scrollback, find in the output, `⌘`-click (Ctrl-click) links and file names, and drop files in to type their paths. Each project keeps its own terminals: opening another project starts a new shell there, and the first one is still running when you come back.
 - **Look calm.** Light, Dark, Paper, Graphite, Midnight, and Black themes, with optional project gradients across the app to distinguish workspaces.
 
 - **Track your review.** Select an individual commit or compare a branch, then mark each changed file reviewed from its diff header or the sidebar. Checkmarks survive restarts and clear when the diff changes.
 - **Track source tasks.** The To-dos sidebar finds TODO, FIXME, BUG, HACK, NOTE, and XXX comments. Filter by tag, jump to a source line, or mark tasks completed.
-- **Keep projects tidy.** Ignored files are hidden by default; Settings > Appearance can show them greyed out. Right-click a tab for bulk closing options. Click the folder name for recent folders and new-window options.
+- **Keep projects tidy.** Ignored files are hidden by default; Settings > General can show them greyed out. Right-click a tab for bulk closing options. Click the folder name for recent folders and new-window options.
 
 ## Install
 
@@ -48,7 +48,7 @@ xattr -dr com.apple.quarantine /Applications/Modo.app
 
 ### Updates
 
-Packaged installations check for a newer stable release in the background at startup and verify the download against its SHA-256 checksum. **Settings > About > Check for updates** (also in the app menu and the command palette) checks on demand, shows the download's progress, and offers **Restart now** once the new version is installed. On macOS, updates replace the app bundle; the previous bundle is restored if replacement fails. Windows waits until all Modo processes using the installation have exited, then runs the installer. Writable Linux installations replace the binary; protected system installations download a package and expose an install action in the status bar. Settings > About can disable automatic updates. Source builds are pointed at the release page instead of updating themselves.
+Packaged installations check for a newer stable release in the background at startup and verify the download against its SHA-256 checksum. **Settings > About > Check for updates** (also in the app menu and the command palette) checks on demand, shows the download's progress, and offers **Restart now** once the new version is installed. On macOS, updates replace the app bundle; the previous bundle is restored if replacement fails. Windows waits until all Modo processes using the installation have exited, then runs the installer. Writable Linux installations replace the binary; protected system installations download a package and expose an install action in the status bar. Settings > About can turn automatic updates off. Source builds are pointed at the release page instead of updating themselves.
 
 You can install a new version while Modo is open. The running copy notices that the app on disk changed and shows **Restart to update** in the status bar; it asks about unsaved files before it restarts. The Windows installer asks you to close Modo first.
 
@@ -91,10 +91,13 @@ Then review what your agent did:
 | Review changes | `⌘⇧G` | `Ctrl+Shift+G` |
 | File preview | `⌘⇧V` | `Ctrl+Shift+V` |
 | Terminal | `⌘J` | `Ctrl+J` |
+| New terminal | `⌘T` in the terminal | `Ctrl+Shift+T` |
+| Copy, paste in the terminal | `⌘C`, `⌘V` | `Ctrl+Shift+C`, `Ctrl+Shift+V` |
+| Find in terminal output | `⌘F` | `Ctrl+Shift+F` |
 | Full-window terminal | `⌘⇧J` | `Ctrl+Shift+J` |
 | Settings | `⌘,` | `Ctrl+,` |
 
-In the palette, type `>` for commands, `:` for a line number, and `@` to switch projects.
+Settings > Shortcuts lists the rest. In the palette, type `>` for commands, `:` for a line number, and `@` to switch projects.
 
 ## Screenshots
 

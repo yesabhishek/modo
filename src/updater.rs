@@ -73,7 +73,7 @@ impl UpdateState {
     /// One line for Settings > About.
     pub fn status(&self) -> SharedString {
         match &self.phase {
-            Phase::Idle => "Check whether a newer release is out.".into(),
+            Phase::Idle => "Not checked yet.".into(),
             Phase::Checking => "Checking for updates…".into(),
             Phase::UpToDate => "You have the latest version.".into(),
             Phase::Available { version, .. } => format!("Modo {version} is available.").into(),

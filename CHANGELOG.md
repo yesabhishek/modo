@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 (2026-12-24)
+
+- **A terminal per project.** Opening another project starts a new shell in that project. The terminals you left keep running and return when you go back.
+- **Select while you scroll.** Drag past the edge, or turn the wheel mid-drag, and the selection keeps growing. Shift-click extends it across any distance, and Option- or Alt-drag selects a rectangle. Settings > Terminal can copy text as soon as it is selected.
+- **Copy and paste everywhere.** Right-click for a menu with Copy, Paste, Select all, Find, Clear, and splits; the Edit menu works too. Drop files on the terminal, or paste them, to type their quoted paths. Pasting an image hands it to agents that accept one.
+- **Keys reach your programs.** Function keys, Ctrl, Alt, and Shift combinations, word and line editing (Option or Command with the arrows and Delete), Shift+Enter for a new line, accents, dead keys, and input methods all work. On a Mac, Settings > Terminal can let Option type symbols such as @ and | instead.
+- **The mouse works in full-screen programs** such as Vim, htop, tmux, and lazygit. Hold Shift to select text instead.
+- **Find in the output** with ⌘F (Ctrl+Shift+F). Scroll with a draggable scrollbar or Shift with Page Up, Page Down, Home, and End, and return to the latest line with one click.
+- **Open what you see.** Hold ⌘ (Ctrl) and click a web address, or a file name such as `src/main.rs:42`, to open it.
+- **Settings, tidier.** Appearance has its own page, shortcuts are grouped with key labels, and the terminal has more options. Every page but Shortcuts fits without scrolling.
+- **About, redrawn.** The dialog and the settings page share one simple layout with the version, updates, and links.
+- **Small polish.** Terminal tabs carry an icon, switches are easier to read in dark themes, and theme previews show each theme's real accent.
+- **Everything up to date.** GPUI, the file watcher, the Rust toolchain, and every other library are on their latest stable versions. The SVG renderer stays on the version GPUI uses, so only one copy ships.
+
 ## 0.6.1 (2026-12-22)
 
 - **Security update.** The library that reads web addresses is updated for RUSTSEC-2026-0592, where a specially nested `blob:` address could crash the app.

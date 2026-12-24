@@ -30,7 +30,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Menu, MenuItem, SystemMenuType,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
+    Task, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
 };
 
 use settings::{Session, Settings};
@@ -87,20 +87,20 @@ fn parse_args() -> Option<Args> {
 }
 
 pub fn open_window(path: Option<PathBuf>, cx: &mut App) {
-    open_workspace(cx, |window, cx| Workspace::new(path, window, cx));
+    open_workspace(cx, |window, cx| Workspace::new(path, window, cx)).detach();
 }
 
 /// Open the first window before it is known what goes in it. Creating a
 /// window and its GPU surface takes longer than the wait for Finder's
 /// "open this folder" request, so the two overlap instead of adding up.
-fn open_launch_window(cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+fn open_launch_window(cx: &mut App) -> Task<Option<(AnyWindowHandle, Entity<Workspace>)>> {
     open_workspace(cx, Workspace::launching)
 }
 
 fn open_workspace(
     cx: &mut App,
-    build: impl FnOnce(&mut Window, &mut Context<Workspace>) -> Workspace,
-) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    build: impl FnOnce(&mut Window, &mut Context<Workspace>) -> Workspace + 'static,
+) -> Task<Option<(AnyWindowHandle, Entity<Workspace>)>> {
     let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -113,9 +113,13 @@ fn open_workspace(
         app_id: Some(brand::BUNDLE_ID.to_owned()),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| build(window, cx)))
-        .map_err(|error| eprintln!("{}: cannot open a window: {error}", brand::SLUG))
-        .ok()
+    let window = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| build(window, cx)));
+    cx.spawn(async move |_| {
+        window
+            .await
+            .map_err(|error| eprintln!("{}: cannot open a window: {error}", brand::SLUG))
+            .ok()
+    })
 }
 
 fn menus() -> Vec<Menu> {
@@ -348,6 +352,7 @@ fn main() {
                     .await;
                 (open_rx.try_recv().ok(), previous.await)
             };
+            let launch = launch.await;
             cx.update(|cx| {
                 let target = first.or(explicit).or(previous);
                 let filled = launch.is_some_and(|(window, workspace)| {

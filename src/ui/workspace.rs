@@ -25,8 +25,13 @@ use gpui_kit::{
 };
 
 use super::{
-    editor::FileTab, icon_button, is_mac, palette::Palette, r, review::Review,
-    settings_view::SettingsView, terminal::TerminalPanel,
+    editor::FileTab,
+    icon_button, is_mac,
+    palette::Palette,
+    r,
+    review::Review,
+    settings_view::SettingsView,
+    terminal::{TerminalEvent, TerminalPanel},
 };
 use crate::{
     files::{self, Entry, FileIndex},
@@ -438,11 +443,17 @@ impl Workspace {
             }),
             cx.observe_global::<crate::updater::UpdateState>(|_, cx| cx.notify()),
             cx.observe(&terminal, |_, _, cx| cx.notify()),
-            cx.subscribe(
+            cx.subscribe_in(
                 &terminal,
-                |this, _, _: &super::terminal::ClipboardWritten, cx| {
-                    this.status = Some("Copied by a program in the terminal".into());
-                    cx.notify();
+                window,
+                |this, _, event: &TerminalEvent, window, cx| match event {
+                    TerminalEvent::ClipboardWritten => {
+                        this.status = Some("Copied by a program in the terminal".into());
+                        cx.notify();
+                    }
+                    TerminalEvent::Open(path, line) => {
+                        this.open_linked(path.clone(), *line, window, cx)
+                    }
                 },
             ),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -648,8 +659,9 @@ impl Workspace {
         });
         self.search
             .update(cx, |search, cx| search.set_root(Some(root.clone()), cx));
-        self.terminal
-            .update(cx, |terminal, _| terminal.set_cwd(root.clone()));
+        self.terminal.update(cx, |terminal, cx| {
+            terminal.switch_project(root.clone(), window, cx)
+        });
         self.refresh_git(cx);
         self.start_index(cx);
         self.start_watcher(cx);

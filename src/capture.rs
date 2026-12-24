@@ -16,9 +16,13 @@ use gpui_kit::{
 
 use crate::{
     settings::{ReviewLayout, Settings, ThemeChoice},
-    ui::workspace::{Panel, Tab, Workspace},
+    ui::{
+        terminal::TerminalView,
+        workspace::{Panel, Tab, Workspace},
+    },
 };
 
+type Aim = Box<dyn FnOnce(&Workspace, &App) -> PlatformInput>;
 type Action = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 enum Step {
@@ -27,6 +31,8 @@ enum Step {
     Click(f32, f32),
     /// Turn the wheel by `dy` pixels over a point in window coordinates.
     Scroll(f32, f32, f32),
+    /// Send an event worked out from what is on screen.
+    Send(Aim),
     Key(&'static str),
     Input(&'static str),
     Wait(u64),
@@ -359,6 +365,214 @@ fn save_race_smoke() -> Vec<Step> {
     ]
 }
 
+/// Press, move, or release the left button over a terminal cell.
+fn pointer(
+    kind: &'static str,
+    modifiers: Modifiers,
+    cell: impl Fn(&TerminalView) -> (f32, f32) + 'static,
+) -> Step {
+    Step::Send(Box::new(move |ws, cx| {
+        let view = ws.terminal.read(cx).capture_active().expect("a terminal");
+        let view = view.read(cx);
+        let (column, line) = cell(view);
+        let position = view.capture_cell(column, line);
+        let button = MouseButton::Left;
+        match kind {
+            "down" => PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            "up" => PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            }),
+            _ => PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: (kind == "drag").then_some(button),
+                modifiers,
+            }),
+        }
+    }))
+}
+
+fn drop_files(event: fn(gpui_kit::Point<gpui_kit::Pixels>) -> gpui_kit::FileDropEvent) -> Step {
+    Step::Send(Box::new(move |ws, cx| {
+        let view = ws.terminal.read(cx).capture_active().expect("a terminal");
+        PlatformInput::FileDrop(event(view.read(cx).capture_cell(3., 1.)))
+    }))
+}
+
+fn on_terminal(check: impl Fn(&TerminalView) + 'static) -> Step {
+    act(move |ws, _, cx| {
+        let view = ws.terminal.read(cx).capture_active().expect("a terminal");
+        check(view.read(cx));
+    })
+}
+
+/// Drives a real shell in a disposable project: typing, selecting past the
+/// edge, find, mouse reports, file links, and one terminal per project.
+fn terminal_smoke() -> Vec<Step> {
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..plain
+    };
+    let mac = crate::ui::is_mac();
+    let open = Modifiers {
+        platform: mac,
+        control: !mac,
+        ..plain
+    };
+    let name = |t: &TerminalView| (3., t.capture_row("main.txt:2").unwrap() as f32);
+    vec![
+        Step::Wait(900),
+        act(|ws, window, cx| {
+            let root = ws.root().unwrap().to_path_buf();
+            std::fs::write(root.join("main.txt"), "one\ntwo\nthree\n").unwrap();
+            std::fs::create_dir_all(root.join("other-project")).unwrap();
+            Settings::update(cx, |s| {
+                s.terminal_shell = "/bin/bash --noprofile --norc".into();
+                s.terminal_profile = crate::shells::CUSTOM.into();
+            });
+            ws.terminal.update(cx, |t, cx| t.show(window, cx));
+        }),
+        Step::Wait(1200),
+        Step::Input("echo café-$((40+2))"),
+        Step::Key("enter"),
+        Step::Wait(500),
+        on_terminal(|t| assert!(t.capture_text().contains("café-42"), "typing runs")),
+        Step::Input("seq 1000 1300"),
+        Step::Key("enter"),
+        Step::Wait(600),
+        // Drag from the output to above the pane and hold the pointer there.
+        pointer("move", plain, |_| (2., 5.)),
+        pointer("down", plain, |_| (2., 5.)),
+        pointer("drag", plain, |_| (0., -3.)),
+        Step::Wait(900),
+        on_terminal(|t| {
+            assert!(t.capture_offset() > 20, "a held drag keeps scrolling");
+            let lines = t.capture_selection().unwrap().lines().count();
+            assert!(lines > 25, "the selection follows the scroll: {lines}");
+        }),
+        // Turning the wheel with the button still down grows it further.
+        pointer("drag", plain, |_| (0., 1.)),
+        Step::Send(Box::new(|ws, cx| {
+            let view = ws.terminal.read(cx).capture_active().expect("a terminal");
+            PlatformInput::Scroll(gpui_kit::ScrollEvent {
+                position: view.read(cx).capture_cell(0., 1.),
+                delta: gpui_kit::ScrollDelta::Lines(point(0., 60.)),
+                ..Default::default()
+            })
+        })),
+        on_terminal(|t| {
+            let lines = t.capture_selection().unwrap().lines().count();
+            assert!(lines > 80, "the wheel extends the selection: {lines}");
+        }),
+        pointer("up", plain, |_| (0., 1.)),
+        // Shift-click after scrolling away extends the same selection.
+        Step::Key("shift-home"),
+        pointer("down", shift, |_| (0., 0.)),
+        pointer("up", shift, |_| (0., 0.)),
+        on_terminal(|t| {
+            let text = t.capture_selection().unwrap();
+            assert!(text.contains("1000\n1001"), "shift-click extends");
+        }),
+        Step::Key("shift-end"),
+        on_terminal(|t| assert_eq!(t.capture_offset(), 0)),
+        Step::Key(if mac { "cmd-f" } else { "ctrl-shift-f" }),
+        Step::Wait(200),
+        Step::Key(if mac { "cmd-a" } else { "ctrl-a" }),
+        Step::Input("1137"),
+        Step::Wait(200),
+        on_terminal(|t| {
+            assert_eq!(t.capture_selection().as_deref(), Some("1137"));
+            assert!(t.capture_offset() > 0, "find scrolls to the match");
+        }),
+        Step::Key("escape"),
+        // The mouse goes to a program that asks for it.
+        Step::Input(r"printf '\e[?1000h\e[?1006h'; cat -v"),
+        Step::Key("enter"),
+        Step::Wait(400),
+        pointer("down", plain, |_| (4., 2.)),
+        pointer("up", plain, |_| (4., 2.)),
+        Step::Wait(300),
+        Step::Key("enter"),
+        Step::Wait(300),
+        on_terminal(|t| {
+            let text = t.capture_text();
+            assert!(text.contains("^[[<0;5;3M^[[<0;5;3m"), "clicks arrive");
+        }),
+        Step::Key("f5"),
+        Step::Key("ctrl-right"),
+        Step::Key("alt-b"),
+        Step::Key("shift-tab"),
+        Step::Key("enter"),
+        Step::Wait(300),
+        on_terminal(|t| {
+            let text = t.capture_text();
+            assert!(text.contains("^[[15~^[[1;5C^[b^[[Z"), "keys arrive: {text}");
+        }),
+        Step::Key("ctrl-c"),
+        Step::Input(r"printf '\e[?1000l\e[?1006l'; echo main.txt:2"),
+        Step::Key("enter"),
+        Step::Wait(500),
+        pointer("move", open, name),
+        pointer("down", open, name),
+        Step::Wait(700),
+        // Files dropped on the pane arrive as shell words.
+        drop_files(|position| gpui_kit::FileDropEvent::Entered {
+            position,
+            paths: gpui_kit::ExternalPaths(["/tmp/a b.txt".into()].into_iter().collect()),
+        }),
+        drop_files(|position| gpui_kit::FileDropEvent::Submit { position }),
+        Step::Wait(300),
+        on_terminal(|t| {
+            let text = t.capture_text();
+            assert!(text.contains("'/tmp/a b.txt'"), "drops are quoted: {text}");
+        }),
+        Step::Key("ctrl-c"),
+        act(|ws, window, cx| {
+            let file = ws.active_file().expect("a file name opens its file");
+            assert!(file.path.ends_with("main.txt"));
+            // Another project gets its own shell, in its own folder.
+            let other = ws.root().unwrap().join("other-project");
+            ws.open_project(other, window, cx);
+        }),
+        Step::Wait(1200),
+        Step::Input("pwd"),
+        Step::Key("enter"),
+        Step::Wait(500),
+        on_terminal(|t| {
+            let text = t.capture_text();
+            assert!(
+                text.contains("/other-project"),
+                "a shell starts there: {text}"
+            );
+            assert!(!text.contains("café"), "the old terminal is not reused");
+        }),
+        act(|ws, window, cx| {
+            let first = ws.root().unwrap().parent().unwrap().to_path_buf();
+            ws.open_project(first, window, cx);
+        }),
+        Step::Wait(700),
+        on_terminal(|t| {
+            assert!(
+                t.capture_text().contains("café-42"),
+                "the first one is back"
+            );
+            println!(
+                "terminal smoke: typing, keys, selection, find, mouse, links, drops, and projects passed"
+            );
+        }),
+        Step::Shot(1000),
+    ]
+}
+
 fn loaded_tabs(ws: &Workspace) -> usize {
     ws.tabs
         .iter()
@@ -578,28 +792,16 @@ fn single(scene: &str, file: Option<PathBuf>) -> Vec<Step> {
                 "palette" => ws.open_palette("", window, cx),
                 "commands" => ws.open_palette(">", window, cx),
                 "about" => crate::ui::about::open(window, cx),
-                "settings-about" => {
-                    ws.open_settings(window, cx);
-                    if let Some(view) = ws.settings.clone() {
-                        view.update(cx, |view, cx| view.show_about(cx));
-                    }
-                }
                 "settings" => ws.open_settings(window, cx),
-                "settings-editor" => {
+                page if page.starts_with("settings-") => {
                     ws.open_settings(window, cx);
                     if let Some(view) = ws.settings.clone() {
-                        view.update(cx, |view, cx| view.show_editor(cx));
+                        view.update(cx, |view, cx| view.show_page(&page[9..], cx));
                     }
                 }
                 "new-file" => {
                     if let Some(root) = ws.root().map(std::path::Path::to_path_buf) {
                         ws.start_new_file(root, window, cx);
-                    }
-                }
-                "settings-terminal" => {
-                    ws.open_settings(window, cx);
-                    if let Some(view) = ws.settings.clone() {
-                        view.update(cx, |view, cx| view.show_terminal(cx));
                     }
                 }
                 "search" => {
@@ -791,7 +993,13 @@ fn tour(root: PathBuf) -> Vec<Step> {
         act(|_, _, cx| Settings::update(cx, |s| s.theme = ThemeChoice::Paper)),
         Step::Wait(700),
         Step::Shot(1600),
-        act(|ws, window, cx| ws.open_settings(window, cx)),
+        act(|ws, window, cx| {
+            Settings::update(cx, |s| s.theme = ThemeChoice::Light);
+            ws.open_settings(window, cx);
+            if let Some(view) = ws.settings.clone() {
+                view.update(cx, |view, cx| view.show_page("appearance", cx));
+            }
+        }),
         Step::Wait(700),
         Step::Shot(2200),
     ]);
@@ -878,11 +1086,6 @@ pub fn run(path: Option<PathBuf>, output: PathBuf, scene: String, cx: &mut App) 
     let opened = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| Workspace::new(path, window, cx))
     });
-    let Ok((handle, workspace)) = opened else {
-        eprintln!("capture: cannot open window");
-        cx.quit();
-        return;
-    };
     let file = std::env::var("MODO_CAPTURE_FILE").ok().map(PathBuf::from);
     let many = scene == "tour";
     let steps = match (many, root) {
@@ -891,12 +1094,35 @@ pub fn run(path: Option<PathBuf>, output: PathBuf, scene: String, cx: &mut App) 
         _ if scene == "data-smoke" => data_smoke(),
         _ if scene == "save-race-smoke" => save_race_smoke(),
         _ if scene == "tabs-smoke" => tabs_smoke(),
+        _ if scene == "terminal-smoke" => terminal_smoke(),
+        // A long listing with a word found in it.
+        _ if scene == "terminal-find" => vec![
+            Step::Wait(900),
+            act(|ws, window, cx| ws.terminal.update(cx, |t, cx| t.show(window, cx))),
+            Step::Wait(1200),
+            Step::Input("seq 1000 1300"),
+            Step::Key("enter"),
+            Step::Wait(500),
+            Step::Key(if crate::ui::is_mac() {
+                "cmd-f"
+            } else {
+                "ctrl-shift-f"
+            }),
+            Step::Wait(200),
+            Step::Input("1137"),
+            Step::Shot(600),
+        ],
         _ if scene == "follow-smoke" => follow_smoke(),
         _ if scene == "restore-smoke" => restore_smoke(),
         _ if scene == "live" => live(file.expect("MODO_CAPTURE_FILE")),
         _ => single(&scene, file),
     };
     cx.spawn(async move |cx| {
+        let Ok((handle, workspace)) = opened.await else {
+            eprintln!("capture: cannot open window");
+            cx.update(|cx| cx.quit());
+            return;
+        };
         if many {
             let _ = std::fs::create_dir_all(&output);
         }
@@ -915,6 +1141,15 @@ pub fn run(path: Option<PathBuf>, output: PathBuf, scene: String, cx: &mut App) 
                             .await;
                         let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
                         remaining -= delay;
+                    }
+                }
+                Step::Send(aim) => {
+                    let event = handle.update(cx, |_, _, cx| aim(workspace.read(cx), cx));
+                    if let Ok(event) = event {
+                        let _ = handle.update(cx, |_, window, cx| {
+                            window.dispatch_event(event, cx);
+                            window.draw(cx).clear(cx);
+                        });
                     }
                 }
                 Step::Key(key) => {

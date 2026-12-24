@@ -25,7 +25,10 @@ src/
     preview.rs   Rendered markdown and Mermaid diagrams
     data_view.rs JSON tree and CSV table
     review.rs    Branch or uncommitted diff of the whole project
-    terminal.rs  PTY sessions and the GPU-painted terminal grid
+    terminal.rs  Terminal tabs and splits, kept per project
+      view.rs    One session: its shell, mouse, selection, and painting
+      input.rs   Keys, mouse, and pastes as bytes; links in the output
+      find.rs    Find in the output
     palette.rs   Go to file, commands, line, and project switching
     welcome.rs   The first screen, and the change overview when no tab is open
     settings_view.rs, about.rs
@@ -43,7 +46,7 @@ src/
 - **Tabs are cheap until shown.** A tab restored from the session is only a path; its file is read and its editor mounted when the tab is first selected. At most twelve editors stay mounted: beyond that, the clean tabs unused longest go back to being a path, keeping their place, cursor, and preview state. A tab with unsaved edits is never unloaded.
 - **The diff is read when it is looked at.** Changes mark the review stale; it is re-read at once if the Review tab, the overview, or the change list is on screen, and otherwise when one of them next is.
 - **No font listing at launch.** Listing every installed family costs about a tenth of a second on macOS. The editor font is resolved by asking the text system for one name at a time; the full list is read on a background thread only when Settings is opened.
-- **Terminal.** alacritty_terminal runs the PTY and parses output; Modo paints the grid itself, one styled run per span. The shell starts at the panel's real size, as a direct login shell. Programs may copy to the clipboard (OSC 52) but never read it.
+- **Terminal.** alacritty_terminal runs the PTY and parses output; Modo paints the grid itself, one styled run per span. The shell starts at the panel's real size, as a direct login shell. Named keys and chords are encoded in `input.rs`; plain text, dead keys, and input methods arrive through the platform's text input. Each project keeps its own sessions: switching projects parks the old ones, still running, and starts a shell in the new folder. Programs that ask for the mouse get it unless Shift is held. Programs may copy to the clipboard (OSC 52) but never read it.
 
 ## Trust boundaries
 

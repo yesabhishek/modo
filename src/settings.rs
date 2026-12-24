@@ -107,6 +107,9 @@ pub struct Settings {
     pub terminal_profile: String,
     /// The command the Custom profile runs.
     pub terminal_shell: String,
+    /// On a Mac, Option sends Meta chords instead of typing its symbols.
+    pub terminal_option_meta: bool,
+    pub terminal_copy_on_select: bool,
     pub review_layout: ReviewLayout,
     pub review_base: ReviewBase,
     pub show_hidden_files: bool,
@@ -134,6 +137,8 @@ impl Default for Settings {
             terminal_font_size: 12.5,
             terminal_profile: String::new(),
             terminal_shell: String::new(),
+            terminal_option_meta: true,
+            terminal_copy_on_select: false,
             review_layout: ReviewLayout::Unified,
             review_base: ReviewBase::Branch,
             show_hidden_files: true,
