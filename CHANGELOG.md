@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 (2026-12-28)
+
+- **Ports are free again.** Opening another project, closing the window, closing a terminal tab, or quitting Modo now stops everything running in those terminals, dev servers included, so the next project can use the same port. Programs are asked to finish first and are ended after three seconds. This replaces 0.7.0's terminals that kept running in the background.
+- **Manage files in the tree.** Right-click a file, a folder, or the empty space to create a file of any type or a folder. Rename in place, and delete to the Trash (Recycle Bin on Windows) after a confirmation.
+- **Drag to move.** Drop a file or folder on another folder, or on the empty space for the top of the project. Open tabs follow along with unsaved edits, and an existing file is never replaced.
+- **See what is inside what.** In the file tree, a line runs down from each open folder and turns into everything inside it with a rounded corner.
+- **Know a file at a glance.** Each file carries a small colored mark for its type, such as JSX, PY, MD, or TXT, with pictures for images, `.env` files, scripts, and Git and Docker files. Tabs, search, changes, and Go to file show the same marks.
+- **Security.** Updates zbus, which Modo uses on Linux, for RUSTSEC-2026-0724.
+
 ## 0.7.0 (2026-12-24)
 
 - **A terminal per project.** Opening another project starts a new shell in that project. The terminals you left keep running and return when you go back.

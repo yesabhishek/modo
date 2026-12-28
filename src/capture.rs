@@ -365,6 +365,11 @@ fn save_race_smoke() -> Vec<Step> {
     ]
 }
 
+/// Whether the port the terminal scenario serves on can be used.
+fn port_is_free() -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", 38417)).is_ok()
+}
+
 /// Press, move, or release the left button over a terminal cell.
 fn pointer(
     kind: &'static str,
@@ -414,8 +419,192 @@ fn on_terminal(check: impl Fn(&TerminalView) + 'static) -> Step {
     })
 }
 
+/// The pointer over a row of the file tree, found by name, or over the empty
+/// space below the rows.
+fn over_tree(kind: &'static str, button: MouseButton, name: Option<&'static str>) -> Step {
+    Step::Send(Box::new(move |ws, _| {
+        let rows = &ws.tree.rows;
+        let row = match name {
+            Some(name) => rows
+                .iter()
+                .position(|row| row.name.as_ref() == name)
+                .unwrap_or_else(|| panic!("{name} is in the tree")),
+            None => rows.len() + 4,
+        };
+        let area = ws.tree.scroll.0.borrow().base_handle.bounds();
+        let position = area.origin + point(px(70.), px(25. * (row as f32 + 0.5)));
+        let modifiers = Modifiers::default();
+        match kind {
+            "down" => PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            "up" => PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count: 1,
+            }),
+            _ => PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: (kind == "drag").then_some(button),
+                modifiers,
+            }),
+        }
+    }))
+}
+
+/// Drives the file tree in an empty disposable project through its real
+/// menus: new files and folders, renaming, dragging, and following open tabs.
+fn tree_smoke() -> Vec<Step> {
+    // Right-click, then choose the item `down` presses below the top.
+    let menu = |name: Option<&'static str>, down: usize| {
+        let mut steps = vec![
+            over_tree("move", MouseButton::Right, name),
+            over_tree("down", MouseButton::Right, name),
+            over_tree("up", MouseButton::Right, name),
+            Step::Wait(300),
+        ];
+        steps.extend((0..down).map(|_| Step::Key("down")));
+        steps.extend([Step::Key("enter"), Step::Wait(300)]);
+        steps
+    };
+    let drag = |from: &'static str, to: Option<&'static str>| {
+        let left = MouseButton::Left;
+        vec![
+            over_tree("move", left, Some(from)),
+            over_tree("down", left, Some(from)),
+            over_tree("drag", left, to),
+            over_tree("drag", left, to),
+            over_tree("up", left, to),
+            Step::Wait(500),
+        ]
+    };
+    let exists = |path: &'static str, wanted: bool| {
+        act(move |ws, _, _| {
+            let found = ws.root().unwrap().join(path).exists();
+            assert_eq!(found, wanted, "{path} exists");
+        })
+    };
+    let active = |path: &'static str| {
+        act(move |ws, _, _| {
+            let file = ws.active_file().expect("a file is open");
+            assert_eq!(file.path, ws.root().unwrap().join(path), "the tab follows");
+        })
+    };
+    let mut steps = vec![Step::Wait(900)];
+    // The empty space adds to the project folder, with any extension.
+    steps.extend(menu(None, 1));
+    steps.extend([
+        Step::Input("notes.txt"),
+        Step::Key("enter"),
+        Step::Wait(700),
+        exists("notes.txt", true),
+        active("notes.txt"),
+    ]);
+    steps.extend(menu(None, 2));
+    steps.extend([
+        Step::Input("docs"),
+        Step::Key("enter"),
+        Step::Wait(700),
+        exists("docs", true),
+    ]);
+    // Only the part before the extension is replaced by typing.
+    steps.extend(menu(Some("notes.txt"), 3));
+    steps.extend([
+        act(|ws, _, _| assert!(ws.renaming.is_some(), "the name is being edited")),
+        Step::Input("plan"),
+        Step::Key("enter"),
+        Step::Wait(700),
+        exists("notes.txt", false),
+        active("plan.txt"),
+    ]);
+    // Escape leaves the name alone, and a taken name is refused.
+    steps.extend(menu(Some("plan.txt"), 3));
+    steps.extend([
+        Step::Input("other"),
+        Step::Key("escape"),
+        Step::Wait(300),
+        act(|ws, _, _| assert!(ws.renaming.is_none(), "Escape cancels")),
+        exists("plan.txt", true),
+        act(|ws, window, cx| {
+            let root = ws.root().unwrap().to_path_buf();
+            std::fs::write(root.join("docs/plan.txt"), "kept").unwrap();
+            ws.move_into(&root.join("plan.txt"), &root.join("docs"), window, cx);
+            assert!(root.join("plan.txt").exists(), "nothing is replaced");
+            let kept = std::fs::read_to_string(root.join("docs/plan.txt")).unwrap();
+            assert_eq!(kept, "kept");
+            std::fs::remove_file(root.join("docs/plan.txt")).unwrap();
+            // Unsaved edits travel with the file.
+            Settings::update(cx, |s| s.auto_save = false);
+            let ix = ws.active.unwrap();
+            let Tab::File(file) = &mut ws.tabs[ix] else {
+                panic!()
+            };
+            file.focus(window, cx);
+        }),
+        Step::Input("draft"),
+        Step::Wait(300),
+    ]);
+    steps.extend(drag("plan.txt", Some("docs")));
+    steps.extend([
+        exists("plan.txt", false),
+        exists("docs/plan.txt", true),
+        active("docs/plan.txt"),
+        act(|ws, window, cx| {
+            let file = ws.active_file().unwrap();
+            assert!(file.dirty, "the edit is still unsaved");
+            assert_eq!(file.editor.read(cx).value().as_ref(), "draft");
+            let ix = ws.active.unwrap();
+            ws.save_tab(ix, false, window, cx);
+        }),
+        Step::Wait(500),
+        act(|ws, _, cx| {
+            let path = ws.root().unwrap().join("docs/plan.txt");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft");
+            assert!(!ws.root().unwrap().join("plan.txt").exists());
+            ws.reveal(&path, cx);
+        }),
+        Step::Wait(500),
+    ]);
+    // Renaming a folder carries its open file; the empty space takes it out.
+    steps.extend(menu(Some("docs"), 3));
+    steps.extend([
+        Step::Input("guide"),
+        Step::Key("enter"),
+        Step::Wait(700),
+        active("guide/plan.txt"),
+    ]);
+    steps.extend(drag("plan.txt", None));
+    steps.extend([exists("plan.txt", true), active("plan.txt")]);
+    // The right-click menu, as it looks.
+    steps.extend([
+        over_tree("move", MouseButton::Right, Some("plan.txt")),
+        over_tree("down", MouseButton::Right, Some("plan.txt")),
+        over_tree("up", MouseButton::Right, Some("plan.txt")),
+        Step::Wait(300),
+        Step::Shot(1000),
+        Step::Key("escape"),
+        act(|ws, window, cx| {
+            let path = ws.root().unwrap().join("plan.txt");
+            ws.trash_entry(path, window, cx);
+        }),
+        Step::Wait(1500),
+        exists("plan.txt", false),
+        act(|ws, _, _| {
+            assert!(ws.tabs.is_empty(), "the deleted file's tab closes");
+            println!("tree smoke: new, rename, move, open tabs, and delete passed");
+        }),
+    ]);
+    steps
+}
+
 /// Drives a real shell in a disposable project: typing, selecting past the
-/// edge, find, mouse reports, file links, and one terminal per project.
+/// edge, find, mouse reports, file links, and terminals that end with their
+/// project.
 fn terminal_smoke() -> Vec<Step> {
     let plain = Modifiers::default();
     let shift = Modifiers {
@@ -536,9 +725,19 @@ fn terminal_smoke() -> Vec<Step> {
             assert!(text.contains("'/tmp/a b.txt'"), "drops are quoted: {text}");
         }),
         Step::Key("ctrl-c"),
-        act(|ws, window, cx| {
+        act(|ws, _, _| {
             let file = ws.active_file().expect("a file name opens its file");
             assert!(file.path.ends_with("main.txt"));
+        }),
+        // A server that ignores a hangup, as some dev servers do.
+        act(|ws, window, cx| {
+            ws.terminal.update(cx, |t, cx| t.show(window, cx));
+        }),
+        Step::Input("(trap '' HUP; exec nc -l 127.0.0.1 38417)"),
+        Step::Key("enter"),
+        Step::Wait(700),
+        act(|ws, window, cx| {
+            assert!(!port_is_free(), "the server is running");
             // Another project gets its own shell, in its own folder.
             let other = ws.root().unwrap().join("other-project");
             ws.open_project(other, window, cx);
@@ -556,14 +755,15 @@ fn terminal_smoke() -> Vec<Step> {
             assert!(!text.contains("café"), "the old terminal is not reused");
         }),
         act(|ws, window, cx| {
+            assert!(port_is_free(), "leaving a project stops its server");
             let first = ws.root().unwrap().parent().unwrap().to_path_buf();
             ws.open_project(first, window, cx);
         }),
         Step::Wait(700),
         on_terminal(|t| {
             assert!(
-                t.capture_text().contains("café-42"),
-                "the first one is back"
+                !t.capture_text().contains("café-42"),
+                "coming back starts a new shell"
             );
             println!(
                 "terminal smoke: typing, keys, selection, find, mouse, links, drops, and projects passed"
@@ -1095,6 +1295,7 @@ pub fn run(path: Option<PathBuf>, output: PathBuf, scene: String, cx: &mut App) 
         _ if scene == "save-race-smoke" => save_race_smoke(),
         _ if scene == "tabs-smoke" => tabs_smoke(),
         _ if scene == "terminal-smoke" => terminal_smoke(),
+        _ if scene == "tree-smoke" => tree_smoke(),
         // A long listing with a word found in it.
         _ if scene == "terminal-find" => vec![
             Step::Wait(900),

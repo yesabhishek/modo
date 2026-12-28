@@ -52,6 +52,8 @@ impl GridSize {
 pub struct TerminalView {
     term: Option<Arc<FairMutex<Term<Listener>>>>,
     notifier: Option<Notifier>,
+    /// The process id of the running shell.
+    shell: Option<u32>,
     /// Everything needed to start the shell, held until the first layout
     /// knows the real grid size, so the prompt never draws at a wrong width.
     pending: Option<Spawn>,
@@ -224,6 +226,7 @@ impl TerminalView {
         Self {
             term: None,
             notifier: None,
+            shell: None,
             pending: Some(Spawn {
                 id,
                 options,
@@ -266,6 +269,7 @@ impl TerminalView {
         };
         match tty::new(&spawn.options, size.window_size(), spawn.id) {
             Ok(pty) => {
+                let shell = processes::shell_id(&pty);
                 let term = Arc::new(FairMutex::new(Term::new(
                     config,
                     &size,
@@ -275,6 +279,7 @@ impl TerminalView {
                     Ok(event_loop) => {
                         self.notifier = Some(Notifier(event_loop.channel()));
                         let _ = event_loop.spawn();
+                        self.shell = shell.inspect(|pid| processes::track(*pid));
                         self.term = Some(term);
                     }
                     Err(e) => self.error = Some(format!("Cannot start the terminal: {e}").into()),
@@ -309,6 +314,9 @@ impl TerminalView {
             }
             TermEvent::Exit | TermEvent::ChildExit(_) => {
                 self.exited = true;
+                if let Some(shell) = self.shell.take() {
+                    processes::forget(shell);
+                }
             }
             _ => {}
         }
@@ -320,9 +328,17 @@ impl TerminalView {
         }
     }
 
+    /// End the shell and every program it started, so their ports are free.
     pub fn shutdown(&mut self) {
-        if let Some(notifier) = &self.notifier {
-            let _ = notifier.0.send(Msg::Shutdown);
+        let Some(Notifier(sender)) = self.notifier.take() else {
+            return;
+        };
+        let close = move || {
+            let _ = sender.send(Msg::Shutdown);
+        };
+        match self.shell.take() {
+            Some(shell) => processes::stop(shell, close),
+            None => close(),
         }
     }
 

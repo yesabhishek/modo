@@ -623,7 +623,7 @@ impl Palette {
         let item = &self.items[ix];
         let selected = ix == self.selected;
         let icon = match &item.icon {
-            AnyIcon::Path(path) => super::sidebar::file_icon(path, cx).into_any_element(),
+            AnyIcon::Path(path) => super::file_icon::file_icon(path, cx).into_any_element(),
             AnyIcon::Lucide(icon) => Icon::new(*icon)
                 .size(r(16.))
                 .text_color(theme.muted_foreground)

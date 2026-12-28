@@ -45,6 +45,7 @@ use super::{
     },
 };
 use crate::{
+    processes,
     settings::Settings,
     shells::{self, Profile},
 };
@@ -216,15 +217,6 @@ impl Pane {
     }
 }
 
-/// The terminals of a project that is not showing. They keep running, so a
-/// dev server survives a look at another project.
-struct Parked {
-    panes: Vec<Pane>,
-    sessions: Vec<Entity<TerminalView>>,
-    active: usize,
-    maximized: bool,
-}
-
 pub struct TerminalPanel {
     pub open: bool,
     pub maximized: bool,
@@ -233,7 +225,6 @@ pub struct TerminalPanel {
     sessions: Vec<Entity<TerminalView>>,
     active: usize,
     cwd: Option<PathBuf>,
-    parked: HashMap<Option<PathBuf>, Parked>,
     next_id: u64,
 }
 
@@ -247,35 +238,24 @@ impl TerminalPanel {
             sessions: Vec::new(),
             active: 0,
             cwd: None,
-            parked: HashMap::new(),
             next_id: 1,
         }
     }
 
-    /// Show the terminals of the project at `root`, starting a shell there if
-    /// the panel is open and the project has none yet.
+    /// Move to the project at `root`. The terminals of the project being left
+    /// close with everything running in them, so a dev server's port is free
+    /// for the next one. An open panel starts a shell in the new folder.
     pub fn switch_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.cwd.as_ref() == Some(&root) {
             return;
         }
-        let previous = self.cwd.replace(root);
-        if !self.sessions.is_empty() {
-            let parked = Parked {
-                panes: std::mem::take(&mut self.panes),
-                sessions: std::mem::take(&mut self.sessions),
-                active: self.active,
-                maximized: self.maximized,
-            };
-            self.parked.insert(previous, parked);
+        self.cwd = Some(root);
+        self.panes.clear();
+        for view in std::mem::take(&mut self.sessions) {
+            view.update(cx, |view, _| view.shutdown());
         }
         self.active = 0;
         self.maximized = false;
-        if let Some(parked) = self.parked.remove(&self.cwd) {
-            self.panes = parked.panes;
-            self.sessions = parked.sessions;
-            self.active = parked.active;
-            self.maximized = parked.maximized;
-        }
         if self.open {
             self.show(window, cx);
         }
@@ -385,20 +365,6 @@ impl TerminalPanel {
     }
 
     fn remove(&mut self, view: &Entity<TerminalView>, cx: &mut Context<Self>) {
-        // A shell that exits while its project is not showing.
-        for parked in self.parked.values_mut() {
-            if let Some(ix) = parked.sessions.iter().position(|s| s == view) {
-                parked.sessions.remove(ix);
-                parked.panes = std::mem::take(&mut parked.panes)
-                    .into_iter()
-                    .filter_map(|pane| pane.without(view))
-                    .collect();
-                if parked.active > ix || parked.active >= parked.sessions.len() {
-                    parked.active = parked.active.saturating_sub(1);
-                }
-            }
-        }
-        self.parked.retain(|_, parked| !parked.sessions.is_empty());
         if let Some(ix) = self.sessions.iter().position(|s| s == view) {
             self.sessions.remove(ix);
             self.panes = std::mem::take(&mut self.panes)

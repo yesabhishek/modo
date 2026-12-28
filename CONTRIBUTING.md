@@ -47,6 +47,8 @@ The `save-race-smoke` scene checks edits made during an in-flight save and autos
 
 The `follow-smoke` scene checks that a clean tab follows edits made on disk, that Modo's own saves are not treated as outside edits, and that a conflict keeps unsaved text. The `tabs-smoke` scene opens more files than stay mounted and checks that idle tabs unload, return when shown, and that a tab with unsaved edits stays. Both need a fresh project folder and `MODO_TEMPORARY_SESSION=1`.
 
-The `terminal-smoke` scene drives a real bash in an empty disposable project: typing, special keys, selecting past the edge, find, mouse reports, file links, dropped files, and one terminal per project. It creates `main.txt` and `other-project`.
+The `terminal-smoke` scene drives a real bash in an empty disposable project: typing, special keys, selecting past the edge, find, mouse reports, file links, dropped files, and servers that stop with their project (it uses `nc` and port 38417). It creates `main.txt` and `other-project`.
+
+The `tree-smoke` scene drives the file tree in an empty disposable project through its right-click menus and by dragging: new files and folders, renaming, moving with unsaved edits, and deleting. It leaves one small `plan.txt` in your Trash.
 
 The `restore-smoke` scene checks that launch reads only the active tab's file. It needs a saved session: point `MODO_CONFIG_DIR` at a folder whose `session.json` lists the project with at least three open files, and do not set `MODO_TEMPORARY_SESSION`.

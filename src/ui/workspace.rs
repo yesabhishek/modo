@@ -34,6 +34,7 @@ use super::{
     terminal::{TerminalEvent, TerminalPanel},
 };
 use crate::{
+    file_ops,
     files::{self, Entry, FileIndex},
     git,
     settings::{ProjectSession, Session, Settings},
@@ -139,6 +140,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(k("cmd-0"), ZoomReset, None),
         KeyBinding::new("escape", Dismiss, Some("Overlay")),
         KeyBinding::new("escape", Dismiss, Some("NewFile")),
+        KeyBinding::new("escape", Dismiss, Some("RenameEntry")),
     ]);
     if is_mac() {
         // The editor binds ⌘⇧F to in-file replace; project search wins, like
@@ -190,6 +192,8 @@ pub fn init(cx: &mut App) {
         }
         // Settings and session are written in the background; finish now.
         crate::settings::flush();
+        // Nothing started in a terminal outlives the app or holds its port.
+        crate::processes::stop_all();
         async {}
     })
     .detach();
@@ -335,6 +339,9 @@ pub struct TreeRow {
     pub path: PathBuf,
     pub name: SharedString,
     pub depth: usize,
+    /// Bit `n` is set when the line of the folder at depth `n` runs on below
+    /// this row, to something further down in that folder.
+    pub lines: u64,
     pub directory: bool,
     pub expanded: bool,
     pub hidden: bool,
@@ -379,6 +386,7 @@ pub struct Workspace {
     pub settings: Option<Entity<SettingsView>>,
     pub status: Option<SharedString>,
     pub new_file: Option<NewFile>,
+    pub renaming: Option<Rename>,
     /// Files the watcher saw change (`None` inside: all of them); reloaded on
     /// the next frame with a window.
     pending_reload: Option<Option<HashSet<PathBuf>>>,
@@ -411,8 +419,16 @@ pub struct Workspace {
     weak: WeakEntity<Self>,
 }
 
+/// A name being edited in place in the file tree.
+pub struct Rename {
+    pub path: PathBuf,
+    pub input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 pub struct NewFile {
     pub parent: PathBuf,
+    pub folder: bool,
     pub input: Entity<InputState>,
     pub error: Option<SharedString>,
     pub creating: bool,
@@ -522,6 +538,7 @@ impl Workspace {
             settings: None,
             status: None,
             new_file: None,
+            renaming: None,
             pending_reload: None,
             recent_saves: HashMap::new(),
             todos: Vec::new(),
@@ -602,6 +619,7 @@ impl Workspace {
         }
         self.project_generation += 1;
         self.new_file = None;
+        self.renaming = None;
         self.restore_task = None;
         self.restoring_paths.clear();
         self.restoring_active = None;
@@ -788,6 +806,7 @@ impl Workspace {
             tree: &Tree,
             dir: &Path,
             depth: usize,
+            lines: u64,
             options: (bool, bool),
             parent_ignored: bool,
             rows: &mut Vec<TreeRow>,
@@ -795,29 +814,37 @@ impl Workspace {
             let Some(children) = tree.children.get(dir) else {
                 return;
             };
-            for entry in children {
+            let shown = |entry: &&Entry| {
+                (options.0 || !entry.is_hidden())
+                    && (options.1 || !(parent_ignored || entry.ignored))
+            };
+            let mut children = children.iter().filter(shown).peekable();
+            while let Some(entry) = children.next() {
                 let ignored = parent_ignored || entry.ignored;
-                if (!options.0 && entry.is_hidden()) || (!options.1 && ignored) {
-                    continue;
+                let mut lines = lines;
+                if depth > 0 && children.peek().is_some() {
+                    lines |= 1u64.checked_shl(depth as u32 - 1).unwrap_or(0);
                 }
                 let expanded = entry.directory && tree.expanded.contains(&entry.path);
                 rows.push(TreeRow {
                     path: entry.path.clone(),
                     name: entry.name.clone().into(),
                     depth,
+                    lines,
                     directory: entry.directory,
                     expanded,
                     hidden: entry.is_hidden(),
                     ignored,
                 });
                 if expanded {
-                    walk(tree, &entry.path, depth + 1, options, ignored, rows);
+                    walk(tree, &entry.path, depth + 1, lines, options, ignored, rows);
                 }
             }
         }
         walk(
             &self.tree,
             &root,
+            0,
             0,
             (show_hidden, show_ignored),
             false,
@@ -1758,10 +1785,22 @@ impl Workspace {
     }
 
     pub fn start_new_file(&mut self, parent: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_new(parent, false, window, cx);
+    }
+
+    /// Ask for the name of a new file or folder in `parent`.
+    pub fn start_new(
+        &mut self,
+        parent: PathBuf,
+        folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.new_file.as_ref().is_some_and(|draft| draft.creating) {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("File name"));
+        let placeholder = if folder { "Folder name" } else { "File name" };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.create_file(window, cx);
@@ -1770,6 +1809,7 @@ impl Workspace {
         input.update(cx, |input, cx| input.focus(window, cx));
         self.new_file = Some(NewFile {
             parent,
+            folder,
             input,
             error: None,
             creating: false,
@@ -1789,13 +1829,20 @@ impl Workspace {
         }
         draft.creating = true;
         let parent = draft.parent.clone();
+        let folder = draft.folder;
         let input = draft.input.clone();
         let name = input.read(cx).value().to_string();
         let generation = self.project_generation;
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { crate::document::create(&parent, &name) })
+                .spawn(async move {
+                    if folder {
+                        file_ops::create_folder(&parent, &name)
+                    } else {
+                        crate::document::create(&parent, &name)
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.project_generation != generation {
@@ -1817,7 +1864,11 @@ impl Workspace {
                         this.reveal(&path, cx);
                         this.start_index(cx);
                         this.refresh_git(cx);
-                        this.open_file(path, None, window, cx);
+                        if folder {
+                            this.focus.focus(window, cx);
+                        } else {
+                            this.open_file(path, None, window, cx);
+                        }
                     }
                     Err(error) => {
                         if let Some(draft) = &mut this.new_file {
@@ -1831,6 +1882,305 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    // ---- Rename, move, and delete ------------------------------------------
+
+    /// Edit a name in place in the tree, with the part before the extension
+    /// selected.
+    pub fn start_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = file_name(&path);
+        let stem = if path.is_dir() {
+            name.len()
+        } else {
+            path.file_stem()
+                .map_or(name.len(), |stem| stem.to_string_lossy().len())
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let subscription = cx.subscribe_in(&input, window, |this, input, event, window, cx| {
+            // A late event from a previous rename says nothing about this one.
+            if this.renaming.as_ref().is_none_or(|r| &r.input != input) {
+                return;
+            }
+            match event {
+                InputEvent::PressEnter { .. } => this.finish_rename(window, cx),
+                InputEvent::Blur => {
+                    this.renaming = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.set_selected_range(0..stem, cx);
+        });
+        self.tree.selected = Some(path.clone());
+        self.renaming = Some(Rename {
+            path,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    pub fn finish_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = &self.renaming else { return };
+        let from = rename.path.clone();
+        let name = rename.input.read(cx).value().to_string();
+        if let Err(error) = file_ops::check_name(&name) {
+            self.notify_error(error, window, cx);
+            return;
+        }
+        let to = from.with_file_name(&name);
+        // On a refusal the name stays open for another try.
+        if to == from || self.move_entry(&from, &to, window, cx) {
+            self.renaming = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Move a file or folder into `folder`, as a drop in the tree asks.
+    pub fn move_into(
+        &mut self,
+        from: &Path,
+        folder: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = from.file_name() else { return };
+        if from == folder || from.parent() == Some(folder) {
+            return;
+        }
+        let to = folder.join(name);
+        if self.move_entry(from, &to, window, cx) {
+            self.tree.selected = Some(to);
+            self.status =
+                Some(format!("Moved {} to {}", file_name(from), file_name(folder)).into());
+            cx.notify();
+        }
+    }
+
+    /// Rename on disk, then carry open tabs, unsaved edits included, and the
+    /// tree along. One system call, so it runs here: no save can slip between
+    /// the file moving and its tab following.
+    fn move_entry(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let saving = self.tabs.iter().any(
+            |tab| matches!(tab, Tab::File(file) if file.is_saving() && file.path.starts_with(from)),
+        );
+        if saving {
+            self.notify_error("A file is still being saved. Try again.", window, cx);
+            return false;
+        }
+        if let Err(error) = file_ops::relocate(from, to) {
+            self.notify_error(error, window, cx);
+            return false;
+        }
+        let follow = |path: &Path| file_ops::moved(path, from, to);
+        for tab in &mut self.tabs {
+            match tab {
+                Tab::File(file) => {
+                    let Some(path) = follow(&file.path) else {
+                        continue;
+                    };
+                    // Read again as its new type, unless that would lose edits.
+                    if file.relocated(path.clone()) && file.is_idle() {
+                        *tab = Tab::Pending(PendingTab {
+                            path,
+                            line: None,
+                            view: None,
+                            loading: false,
+                        });
+                    }
+                }
+                Tab::Pending(pending) => {
+                    if let Some(path) = follow(&pending.path) {
+                        pending.path = path;
+                        // A read under the old name finds no tab to fill.
+                        pending.loading = false;
+                    }
+                }
+                Tab::Review => {}
+            }
+        }
+        for path in self
+            .restoring_paths
+            .iter_mut()
+            .chain(self.restoring_active.as_mut())
+            .chain(self.tree.selected.as_mut())
+        {
+            if let Some(new) = follow(path) {
+                *path = new;
+            }
+        }
+        self.tree.expanded = self
+            .tree
+            .expanded
+            .drain()
+            .map(|path| follow(&path).unwrap_or(path))
+            .collect();
+        if let Some(active) = self.active {
+            self.load_pending(active, window, cx);
+        }
+        self.tree_changed(from, cx);
+        // Folders that moved while open are read again in their new place.
+        let mut reload: Vec<PathBuf> = self
+            .tree
+            .expanded
+            .iter()
+            .filter(|path| path.starts_with(to))
+            .cloned()
+            .collect();
+        reload.extend(to.parent().map(Path::to_path_buf));
+        for dir in reload {
+            self.load_dir(dir, cx);
+        }
+        true
+    }
+
+    /// `path` is no longer where it was: read its folder again, and what
+    /// depends on the list of files.
+    fn tree_changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.tree.children.retain(|dir, _| !dir.starts_with(path));
+        if let Some(parent) = path.parent() {
+            self.load_dir(parent.to_path_buf(), cx);
+        }
+        self.start_index(cx);
+        self.refresh_git(cx);
+        self.review_changed(cx);
+        self.remember_session(cx);
+        cx.notify();
+    }
+
+    /// Ask, then move a file or folder to the Trash.
+    pub fn delete_entry(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = file_name(&path);
+        let unsaved = self
+            .tabs
+            .iter()
+            .filter(|tab| matches!(tab, Tab::File(f) if f.dirty && f.path.starts_with(&path)))
+            .count();
+        let mut detail = if path.is_dir() {
+            "Everything in this folder goes with it.".to_owned()
+        } else {
+            String::new()
+        };
+        if unsaved > 0 {
+            if !detail.is_empty() {
+                detail.push(' ');
+            }
+            detail.push_str("Unsaved changes will be lost.");
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Move {name} to the {}?", file_ops::TRASH),
+            (!detail.is_empty()).then_some(detail.as_str()),
+            &[&format!("Move to {}", file_ops::TRASH), "Cancel"],
+            cx,
+        );
+        // Auto save waits, or it could write the file back.
+        self.save_prompts += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let confirmed = answer.await == Ok(0);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.save_prompts = this.save_prompts.saturating_sub(1);
+                if confirmed {
+                    this.trash_entry(path, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Move to the Trash without asking. Where there is none, offer to delete
+    /// for good instead.
+    pub fn trash_entry(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let generation = self.project_generation;
+        self.save_prompts += 1;
+        cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let run = |action: fn(&Path) -> Result<(), String>| {
+                let path = path.clone();
+                executor.spawn(async move { action(&path) })
+            };
+            let mut result = run(file_ops::trash).await;
+            if let Err(error) = &result {
+                let title = format!(
+                    "Cannot move {} to the {}. Delete it permanently?",
+                    file_name(&path),
+                    file_ops::TRASH
+                );
+                let detail = format!("{error} Deleting permanently cannot be undone.");
+                let answer = cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Critical,
+                        &title,
+                        Some(&detail),
+                        &["Delete Permanently", "Cancel"],
+                        cx,
+                    )
+                });
+                let confirmed = match answer {
+                    Ok(answer) => answer.await == Ok(0),
+                    Err(_) => false,
+                };
+                result = if confirmed {
+                    run(file_ops::delete).await
+                } else {
+                    Err(String::new())
+                };
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.save_prompts = this.save_prompts.saturating_sub(1);
+                match result {
+                    Ok(()) if this.project_generation == generation => {
+                        this.entry_deleted(&path, window, cx)
+                    }
+                    Err(error) if !error.is_empty() => this.notify_error(error, window, cx),
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn entry_deleted(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = |tab: &Tab| match tab {
+            Tab::File(file) => file.path.starts_with(path),
+            Tab::Pending(pending) => pending.path.starts_with(path),
+            Tab::Review => false,
+        };
+        // The tab on screen goes last, so its neighbor is one that stays.
+        while let Some(ix) = (0..self.tabs.len())
+            .rev()
+            .find(|ix| Some(*ix) != self.active && gone(&self.tabs[*ix]))
+        {
+            self.remove_tab(ix, window, cx);
+        }
+        if let Some(active) = self.active
+            && gone(&self.tabs[active])
+        {
+            self.remove_tab(active, window, cx);
+        }
+        self.restoring_paths.retain(|p| !p.starts_with(path));
+        self.tree.expanded.retain(|p| !p.starts_with(path));
+        if self
+            .tree
+            .selected
+            .as_ref()
+            .is_some_and(|p| p.starts_with(path))
+        {
+            self.tree.selected = None;
+        }
+        self.status = Some(format!("Deleted {}", file_name(path)).into());
+        self.tree_changed(path, cx);
     }
 
     /// Save a tab now instead of waiting out its timer, when focus moves away.
@@ -2379,14 +2729,14 @@ impl Workspace {
             ) = match tab {
                 Tab::File(file) => (
                     file.name(),
-                    super::sidebar::file_icon(&file.path, cx).into_any_element(),
+                    super::file_icon::file_icon(&file.path, cx).into_any_element(),
                     file.dirty,
                     self.root()
                         .map(|root| files::display_relative(root, &file.path).into()),
                 ),
                 Tab::Pending(pending) => (
                     file_name(&pending.path),
-                    super::sidebar::file_icon(&pending.path, cx).into_any_element(),
+                    super::file_icon::file_icon(&pending.path, cx).into_any_element(),
                     false,
                     self.root()
                         .map(|root| files::display_relative(root, &pending.path).into()),

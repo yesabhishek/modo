@@ -3,6 +3,7 @@
 pub mod about;
 pub mod data_view;
 pub mod editor;
+pub mod file_icon;
 pub mod palette;
 pub mod preview;
 pub mod project_gradient;

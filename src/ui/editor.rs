@@ -365,6 +365,19 @@ impl FileTab {
         });
     }
 
+    pub fn is_saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// The file was renamed or moved. Returns whether the new name reads as
+    /// another type, which takes a fresh editor to show.
+    pub fn relocated(&mut self, path: PathBuf) -> bool {
+        let retyped = files::language_for(&path) != files::language_for(&self.path)
+            || Kind::for_path(&path) != self.structured_kind;
+        self.path = path;
+        retyped
+    }
+
     /// The file on disk is still exactly what this tab last loaded or saved.
     pub fn matches_disk(&self) -> bool {
         self.stamp.is_some() && document::stamp(&self.path) == self.stamp

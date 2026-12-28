@@ -38,7 +38,7 @@ Architecture: $arch
 Maintainer: Abhishek Choudhury
 Installed-Size: $(du -sk "$deb/usr" | cut -f1)
 Depends: libc6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-xcb1, libxcb1, libfontconfig1, libfreetype6, libvulkan1, git
-Recommends: mesa-vulkan-drivers
+Recommends: mesa-vulkan-drivers, libglib2.0-bin
 Homepage: https://www.abhishekchoudhury.com
 Description: Read, review, and edit what your agents wrote
  Modo is a fast native desktop app for reviewing the code coding agents

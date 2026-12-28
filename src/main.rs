@@ -7,8 +7,10 @@ mod brand;
 #[cfg(feature = "capture")]
 mod capture;
 mod document;
+mod file_ops;
 mod files;
 mod git;
+mod processes;
 mod search;
 mod settings;
 mod shells;
@@ -276,15 +278,22 @@ fn detach_from_terminal() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
-    std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    command
         .args(std::env::args_os().skip(1))
         .env("MODO_NO_DETACH", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .is_ok()
+        .stderr(Stdio::null());
+    // Its own session, so a window opened from Modo's terminal is not among
+    // the programs that end with that terminal. `setsid` is safe after a fork.
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+    command.spawn().is_ok()
 }
 
 fn main() {

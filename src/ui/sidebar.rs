@@ -16,19 +16,22 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+    menu::{ContextMenu, ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, DismissEvent, DragMoveEvent, Empty, Entity, EventEmitter,
-    FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task, TextRun,
-    UniformListScrollHandle, Window, div, prelude::FluentBuilder, uniform_list,
+    AnyElement, App, AppContext, Context, DismissEvent, Div, DragMoveEvent, Empty, Entity,
+    EventEmitter, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText, Subscription,
+    Task, TextRun, UniformListScrollHandle, WeakEntity, Window, div, prelude::FluentBuilder,
+    uniform_list,
 };
 
 use super::{
-    NavRow, drag_region, icon_button, is_mac, r, section_label,
+    NavRow, drag_region,
+    file_icon::file_icon,
+    icon_button, is_mac, r, section_label,
     workspace::{
         Dismiss, FindInFiles, OpenFolder, OpenSettings, Panel, RefreshProject, ReviewChanges,
         ShowFiles, ShowTodos, ToggleSidebar, ToggleWindowColor, Workspace,
@@ -59,31 +62,6 @@ impl Render for SidebarResize {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
     }
-}
-
-pub fn file_icon(path: &Path, cx: &App) -> Icon {
-    let ext = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let icon = match ext.as_str() {
-        "json" | "jsonc" | "toml" | "yaml" | "yml" | "lock" => Lucide::FileBraces,
-        "md" | "markdown" | "mdx" | "txt" | "rst" => Lucide::FileText,
-        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" | "icns" => Lucide::FileImage,
-        "sh" | "bash" | "zsh" | "fish" | "ps1" => Lucide::FileTerminal,
-        "ttf" | "otf" | "woff" | "woff2" => Lucide::FileType,
-        "diff" | "patch" => Lucide::FileDiff,
-        _ if files::language_for(path) != "text" => Lucide::FileCode,
-        _ if name.starts_with('.') => Lucide::File,
-        _ => Lucide::File,
-    };
-    Icon::new(icon)
-        .size(r(15.))
-        .text_color(cx.theme().muted_foreground)
 }
 
 pub fn status_color(badge: &str, cx: &App) -> Hsla {
@@ -568,11 +546,15 @@ fn render_files(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement
                         div()
                             .text_size(r(12.))
                             .text_color(cx.theme().muted_foreground)
-                            .child(if parent.is_empty() {
-                                "New file in project".to_owned()
-                            } else {
-                                format!("New file in {parent}")
-                            }),
+                            .child(format!(
+                                "New {} in {}",
+                                if draft.folder { "folder" } else { "file" },
+                                if parent.is_empty() {
+                                    "project"
+                                } else {
+                                    &parent
+                                }
+                            )),
                     )
                     .child(Input::new(&draft.input).small())
                     .when_some(draft.error.clone(), |col, error| {
@@ -624,20 +606,140 @@ fn render_files(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement
             )
         })
         .child(
-            uniform_list(
-                "file-tree",
-                count,
-                cx.processor(|this: &mut Workspace, range: Range<usize>, _, cx| {
-                    range
-                        .filter_map(|ix| this.tree.rows.get(ix).cloned().map(|row| (ix, row)))
-                        .map(|(ix, row)| render_tree_row(this, ix, row, cx))
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .track_scroll(&scroll)
-            .flex_1()
-            .pb(r(12.)),
+            file_tree(this, cx).child(
+                uniform_list(
+                    "file-tree",
+                    count,
+                    cx.processor(|this: &mut Workspace, range: Range<usize>, _, cx| {
+                        range
+                            .filter_map(|ix| this.tree.rows.get(ix).cloned().map(|row| (ix, row)))
+                            .map(|(ix, row)| render_tree_row(this, ix, row, cx))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&scroll)
+                .flex_1()
+                .pb(r(12.)),
+            ),
         )
+        .into_any_element()
+}
+
+/// The area the tree is drawn in. Its empty space stands for the project
+/// folder: right-click to add to it, drop to move there.
+fn file_tree(this: &Workspace, cx: &mut Context<Workspace>) -> ContextMenu<Stateful<Div>> {
+    let root = this.root().map(Path::to_path_buf).unwrap_or_default();
+    let folder = root.clone();
+    let workspace = cx.weak_entity();
+    v_flex()
+        .id("file-tree-area")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .on_drop(cx.listener(move |this, entry: &DraggedEntry, window, cx| {
+            this.move_into(&entry.path, &folder, window, cx)
+        }))
+        .context_menu(move |menu, _, _| new_items(menu, &workspace, &root))
+}
+
+/// A file or folder being dragged within the tree, drawn beside the pointer.
+#[derive(Clone)]
+struct DraggedEntry {
+    path: PathBuf,
+    name: SharedString,
+}
+
+impl Render for DraggedEntry {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px(r(8.))
+            .py(r(3.))
+            .rounded(r(6.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_size(r(12.))
+            .child(self.name.clone())
+    }
+}
+
+type EntryAction = fn(&mut Workspace, PathBuf, &mut Window, &mut Context<Workspace>);
+
+fn entry_item(
+    label: impl Into<SharedString>,
+    workspace: &WeakEntity<Workspace>,
+    path: &Path,
+    action: EntryAction,
+) -> PopupMenuItem {
+    let (workspace, path) = (workspace.clone(), path.to_path_buf());
+    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+        let _ = workspace.update(cx, |this, cx| action(this, path.clone(), window, cx));
+    })
+}
+
+/// Menu items that add to `folder`.
+fn new_items(menu: PopupMenu, workspace: &WeakEntity<Workspace>, folder: &Path) -> PopupMenu {
+    menu.item(entry_item(
+        "New file…",
+        workspace,
+        folder,
+        |this, folder, window, cx| this.start_new(folder, false, window, cx),
+    ))
+    .item(entry_item(
+        "New folder…",
+        workspace,
+        folder,
+        |this, folder, window, cx| this.start_new(folder, true, window, cx),
+    ))
+}
+
+/// How far each folder level moves its contents to the right.
+const TREE_INDENT: f32 = 16.;
+const TREE_ROW: f32 = 25.;
+
+/// A row joined to the folder it is in: a line comes down from the folder's
+/// arrow and turns into each thing inside with a rounded corner, ending at
+/// the last one. Rows touch, so the pieces read as one line.
+fn tree_line(depth: usize, lines: u64, row: impl IntoElement, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    // Solid, so pieces that overlap do not show through each other.
+    let color = theme
+        .sidebar
+        .blend(theme.muted_foreground.opacity(0.4))
+        .alpha(1.);
+    // The row's margin and padding, then half an arrow.
+    let left = |level: usize| r(6. + 8. + 7. + level as f32 * TREE_INDENT);
+    let runs_on = move |level: &usize| lines.checked_shr(*level as u32).unwrap_or(0) & 1 == 1;
+    div()
+        .relative()
+        .w_full()
+        .px(r(6.))
+        .child(row)
+        .children((0..depth).filter(runs_on).map(|level| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(left(level))
+                .w(gpui_kit::px(1.))
+                .bg(color)
+        }))
+        .when(depth > 0, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(left(depth - 1))
+                    .w(r(8.))
+                    .h(r(TREE_ROW / 2.))
+                    .border_l_1()
+                    .border_b_1()
+                    .border_color(color)
+                    .rounded_bl(r(6.)),
+            )
+        })
         .into_any_element()
 }
 
@@ -676,13 +778,23 @@ fn render_tree_row(
     };
     let path = row.path.clone();
     let directory = row.directory;
-    let menu_path = path.clone();
     let workspace = cx.weak_entity();
+    // Adding to or dropping on a file means the folder it is in.
+    let folder = if directory {
+        path.clone()
+    } else {
+        path.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    let renaming = this
+        .renaming
+        .as_ref()
+        .filter(|rename| rename.path == path)
+        .map(|rename| rename.input.clone());
     let row_el = h_flex()
         .id(("tree-row", ix))
         .w_full()
-        .h(r(25.))
-        .pl(r(8. + row.depth as f32 * 14.))
+        .h(r(TREE_ROW))
+        .pl(r(8. + row.depth as f32 * TREE_INDENT))
         .pr(r(8.))
         .gap(r(6.))
         .rounded(r(6.))
@@ -695,7 +807,20 @@ fn render_tree_row(
         })
         .when(!selected, |r| r.hover(move |s| s.bg(hover)))
         .child(icon)
-        .child(div().flex_1().truncate().child(row.name.clone()))
+        .map(|el| match &renaming {
+            Some(input) => el.child(
+                div()
+                    .flex_1()
+                    .key_context("RenameEntry")
+                    .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                        this.renaming = None;
+                        this.focus.focus(window, cx);
+                        cx.notify();
+                    }))
+                    .child(Input::new(input).xsmall()),
+            ),
+            None => el.child(div().flex_1().truncate().child(row.name.clone())),
+        })
         .when(dir_dirty, |r| {
             r.child(
                 div()
@@ -712,7 +837,18 @@ fn render_tree_row(
                     .text_color(status_color(badge, cx))
                     .child(badge),
             )
-        })
+        });
+    if renaming.is_some() {
+        return tree_line(row.depth, row.lines, row_el, cx);
+    }
+    let dragged = DraggedEntry {
+        path: path.clone(),
+        name: row.name.clone(),
+    };
+    let drop_color = theme.drop_target;
+    let (over, into) = (folder.clone(), folder.clone());
+    let menu_path = path.clone();
+    let row_el = row_el
         .on_click(cx.listener(move |this, _, window, cx| {
             if directory {
                 this.toggle_dir(path.clone(), cx);
@@ -720,24 +856,37 @@ fn render_tree_row(
                 this.tree.selected = Some(path.clone());
                 this.open_file(path.clone(), None, window, cx);
             }
-        }));
-    let row_el = if directory {
-        row_el
-            .context_menu(move |menu, _, _| {
-                let path = menu_path.clone();
-                let workspace = workspace.clone();
-                menu.item(
-                    PopupMenuItem::new("New file…").on_click(move |_, window, cx| {
-                        let _ = workspace
-                            .update(cx, |this, cx| this.start_new_file(path.clone(), window, cx));
-                    }),
-                )
+        }))
+        .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+        .when(directory, |el| {
+            el.drag_over::<DraggedEntry>(move |style, entry, _, _| {
+                if over.starts_with(&entry.path) || entry.path.parent() == Some(&*over) {
+                    style
+                } else {
+                    style.bg(drop_color)
+                }
             })
-            .into_any_element()
-    } else {
-        row_el.into_any_element()
-    };
-    div().w_full().px(r(6.)).child(row_el).into_any_element()
+        })
+        .on_drop(cx.listener(move |this, entry: &DraggedEntry, window, cx| {
+            this.move_into(&entry.path, &into, window, cx)
+        }))
+        .context_menu(move |menu, _, _| {
+            new_items(menu, &workspace, &folder)
+                .separator()
+                .item(entry_item(
+                    "Rename…",
+                    &workspace,
+                    &menu_path,
+                    Workspace::start_rename,
+                ))
+                .item(entry_item(
+                    "Delete…",
+                    &workspace,
+                    &menu_path,
+                    Workspace::delete_entry,
+                ))
+        });
+    tree_line(row.depth, row.lines, row_el, cx)
 }
 
 fn render_changes(this: &mut Workspace, cx: &mut Context<Workspace>) -> AnyElement {

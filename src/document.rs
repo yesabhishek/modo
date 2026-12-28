@@ -99,15 +99,7 @@ pub fn load(path: &Path) -> Result<LoadedFile, String> {
 
 /// Create a single file without replacing an existing file or following a leaf symlink.
 pub fn create(parent: &Path, name: &str) -> Result<PathBuf, String> {
-    if name.is_empty()
-        || name.trim() != name
-        || name == "."
-        || name == ".."
-        || name.contains(['/', '\\', ':', '\0'])
-        || Path::new(name).is_absolute()
-    {
-        return Err("Enter a file name without folders or surrounding spaces.".into());
-    }
+    crate::file_ops::check_name(name)?;
     let path = parent.join(name);
     fs::OpenOptions::new()
         .write(true)
