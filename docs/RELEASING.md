@@ -1,8 +1,8 @@
 # Releasing
 
 1. Update `version` in `Cargo.toml` and the top entry of `CHANGELOG.md`.
-2. Push the reviewed commit to `main` in `yesabhishek/modo` and wait for CI to pass on every platform.
-3. Tag that commit and push the tag to the Modo remote: `git tag v0.8.0 && git push modo v0.8.0` (use `origin` if it points to `yesabhishek/modo`).
+2. Push the reviewed commit to `main` in `yesabhishek/modo`. **This publishes it:** once CI passes on every platform, its last job tags the commit `v<version>` and starts the Release workflow. It does nothing when that version is already tagged, or when `Cargo.toml` and the top changelog entry disagree.
+3. If the tag was made but the release did not start or failed, run it again: `gh workflow run release.yml --repo yesabhishek/modo --ref v0.8.0`.
 4. The Release workflow builds every platform and publishes a GitHub release with the installers, checksums, and install notes from the top changelog entry. Include all changes since the previous public release in that entry.
 
 ## Build installers locally

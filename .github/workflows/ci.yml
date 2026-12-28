@@ -57,3 +57,40 @@ jobs:
       - run: cargo install --locked cargo-audit --version 0.23.0
       # Fails on known vulnerabilities; unmaintained-crate notices are printed.
       - run: cargo audit
+
+  # A version bump on main releases itself once everything above has passed.
+  # Any other push finds its version already tagged and stops here.
+  release:
+    name: Start release
+    needs: [check, audit]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag a new version and start the Release workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' Cargo.toml | head -n 1)"
+          noted="$(sed -n 's/^## \([^ ]*\).*/\1/p' CHANGELOG.md | head -n 1)"
+          if [[ -z "$version" || "$version" != "$noted" ]]; then
+            echo "::notice::No release: Cargo.toml has '$version', the top of CHANGELOG.md has '$noted'."
+            exit 0
+          fi
+          tag="v$version"
+          tags="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')"
+          if grep -qxF "refs/tags/$tag" <<< "$tags"; then
+            echo "$tag is already tagged."
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --silent
+          # A tag made with this token does not trigger workflows by itself.
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+          echo "::notice::Started the release of $tag."
