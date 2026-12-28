@@ -6,7 +6,7 @@
 - **Manage files in the tree.** Right-click a file, a folder, or the empty space to create a file of any type or a folder. Rename in place, and delete to the Trash (Recycle Bin on Windows) after a confirmation.
 - **Drag to move.** Drop a file or folder on another folder, or on the empty space for the top of the project. Open tabs follow along with unsaved edits, and an existing file is never replaced.
 - **See what is inside what.** In the file tree, a line runs down from each open folder and turns into everything inside it with a rounded corner.
-- **Know a file at a glance.** Each file carries a small colored mark for its type, such as JSX, PY, MD, or TXT, with pictures for images, `.env` files, scripts, and Git and Docker files. Tabs, search, changes, and Go to file show the same marks.
+- **Know a file at a glance.** Files show the logo of their language or tool, such as React, Python, Rust, Markdown, Docker, or Git, and a picture for images, `.env` files, data, and plain text. Tabs, search, changes, and Go to file show the same icons.
 - **Security.** Updates zbus, which Modo uses on Linux, for RUSTSEC-2026-0724.
 
 ## 0.7.0 (2026-12-24)

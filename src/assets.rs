@@ -18,6 +18,8 @@ icon_assets!(
         Code,
         Columns2,
         Command,
+        Database,
+        Table2,
         CornerDownLeft,
         Diff,
         Eye,
@@ -87,6 +89,9 @@ impl AssetSource for Assets {
                 ))));
             }
             _ => {}
+        }
+        if let Some(logo) = crate::ui::file_icon::logo(path) {
+            return Ok(Some(Cow::Borrowed(logo)));
         }
         if let Some(found) = ExtraIcons.load(path)? {
             return Ok(Some(found));
