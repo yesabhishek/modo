@@ -141,15 +141,13 @@ fn terminate(shells: &[u32], grace: Duration) {
 /// program that started them is gone.
 #[cfg(unix)]
 fn members(shells: &[u32]) -> Vec<u32> {
-    use rustix::process::{Pid, getsid};
-
-    let parents = processes();
-    let session = |pid: u32| {
-        let pid = Pid::from_raw(i32::try_from(pid).ok()?)?;
-        u32::try_from(getsid(Some(pid)).ok()?.as_raw_nonzero().get()).ok()
-    };
+    let processes = processes();
     let belongs = |pid: u32| {
-        if session(pid).is_some_and(|session| shells.contains(&session)) {
+        if processes
+            .get(&pid)
+            .and_then(|process| process.session)
+            .is_some_and(|session| shells.contains(&session))
+        {
             return true;
         }
         let mut ancestor = pid;
@@ -158,23 +156,32 @@ fn members(shells: &[u32]) -> Vec<u32> {
             if shells.contains(&ancestor) {
                 return true;
             }
-            match parents.get(&ancestor) {
-                Some(parent) if *parent > 1 => ancestor = *parent,
+            match processes.get(&ancestor) {
+                Some(process) if process.parent > 1 => ancestor = process.parent,
                 _ => return false,
             }
         }
         false
     };
-    parents
+    processes
         .keys()
         .copied()
         .filter(|pid| belongs(*pid))
         .collect()
 }
 
-/// Every process and its parent, without the ones that have already ended.
+#[cfg(unix)]
+struct Process {
+    parent: u32,
+    session: Option<u32>,
+}
+
+/// Every process by its id, without the ones that have already ended.
+///
+/// The session comes from `stat`, not from rustix's `getsid`: kernel threads
+/// are in session 0, which a rustix `Pid` cannot hold, so asking panics.
 #[cfg(target_os = "linux")]
-fn processes() -> std::collections::HashMap<u32, u32> {
+fn processes() -> std::collections::HashMap<u32, Process> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Default::default();
     };
@@ -184,17 +191,25 @@ fn processes() -> std::collections::HashMap<u32, u32> {
             let pid = entry.file_name().to_str()?.parse().ok()?;
             let stat = std::fs::read(entry.path().join("stat")).ok()?;
             let stat = String::from_utf8_lossy(&stat);
-            // `pid (name) state parent ...`, where the name may hold anything.
+            // `pid (name) state parent group session ...`, where the name may
+            // hold anything.
             let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
             let state = fields.next()?;
             let parent = fields.next()?.parse().ok()?;
-            (!matches!(state, "Z" | "X")).then_some((pid, parent))
+            let session = fields.nth(1)?.parse().ok();
+            (!matches!(state, "Z" | "X")).then_some((pid, Process { parent, session }))
         })
         .collect()
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn processes() -> std::collections::HashMap<u32, u32> {
+fn processes() -> std::collections::HashMap<u32, Process> {
+    use rustix::process::{Pid, getsid};
+
+    let session = |pid: u32| {
+        let pid = Pid::from_raw(i32::try_from(pid).ok()?)?;
+        u32::try_from(getsid(Some(pid)).ok()?.as_raw_nonzero().get()).ok()
+    };
     let Ok(output) = std::process::Command::new("/bin/ps")
         .args(["-A", "-o", "pid=,ppid=,stat="])
         .output()
@@ -207,7 +222,11 @@ fn processes() -> std::collections::HashMap<u32, u32> {
             let mut fields = line.split_whitespace();
             let pid = fields.next()?.parse().ok()?;
             let parent = fields.next()?.parse().ok()?;
-            (!fields.next()?.starts_with('Z')).then_some((pid, parent))
+            let ended = fields.next()?.starts_with('Z');
+            (!ended).then(|| {
+                let session = session(pid);
+                (pid, Process { parent, session })
+            })
         })
         .collect()
 }
